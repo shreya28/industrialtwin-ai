@@ -73,13 +73,30 @@ app/
 migrations/            Alembic (async template), URL from DATABASE_URL
 ```
 
-**Built endpoints**
+**Built endpoints** (all under `/api/v1` unless noted)
 
 | Method | Path | Behaviour |
 |---|---|---|
-| GET | `/healthz` | Liveness only (`{"status":"alive"}`) |
-| GET | `/api/v1/health` | Probes PostgreSQL (`SELECT 1`) and Redis (`PING`) with timeouts; returns `ok` or `degraded` with per-dependency latency/error class |
-| GET | `/docs` | OpenAPI UI (disabled when `ENVIRONMENT=production`) |
+| GET | `/healthz` (root) | Liveness only (`{"status":"alive"}`) |
+| GET | `/health` | Probes PostgreSQL (`SELECT 1`) and Redis (`PING`) with timeouts; `ok` or `degraded` |
+| GET, POST | `/sites` | List (`q`, `limit`, `offset`) / create |
+| GET, PATCH, DELETE | `/sites/{id}` | Read / partial update / delete (409 while it has assets) |
+| GET, POST | `/assets` | List (`site_id`, `asset_type`, `status`, `q`) / create |
+| GET, PATCH, DELETE | `/assets/{id}` | Read / update (site is immutable) / delete (409 while it has sensors) |
+| GET, POST | `/sensors` | List (`asset_id`, `sensor_type`, `is_active`) / create |
+| GET, PATCH, DELETE | `/sensors/{id}` | Read / update (asset is immutable) / delete (409 once it has readings — deactivate instead) |
+| GET | `/sensors/{id}/readings` | Raw readings in `[start, end)`, max 7-day window, oldest first, `truncated` flag |
+| GET | `/docs` (root) | OpenAPI UI (disabled when `ENVIRONMENT=production`) |
+
+**API conventions**
+
+- Lists return `{items, total, limit, offset}`; `limit` is 1–100 (default 50).
+- Tags and site codes are normalised to upper case (`pmp-01` → `PMP-01`) and unique per parent.
+- PATCH bodies reject unknown fields and `null` for required fields; optional fields accept `null`.
+- Errors: 404 unknown id · 409 duplicate tag/code or delete blocked by children ·
+  422 validation (including sensor threshold ordering).
+- Deletes never cascade. History is protected by `ON DELETE RESTRICT`; retire equipment with
+  `status=decommissioned` and sensors with `is_active=false`.
 
 **Design decisions**
 
@@ -87,16 +104,33 @@ migrations/            Alembic (async template), URL from DATABASE_URL
 - *Async throughout* (asyncpg, redis.asyncio) — ingestion will be I/O-bound.
 - *Strict typing:* `mypy --strict`, Ruff with security (`S`) and async (`ASYNC`) rules.
 
-## 5. Data model (Planned — milestone 1)
+## 5. Data model
 
-| Table | Kind | Notes |
-|---|---|---|
-| `sites`, `assets`, `sensors` | relational | asset hierarchy, sensor metadata, units, thresholds |
-| `sensor_readings` | Timescale hypertable | `(time, sensor_id, value)`, compression after 7 days, retention policy |
-| `readings_1m` | continuous aggregate | min/max/avg per minute for dashboards |
-| `anomalies` | relational | detector, score, window, SHAP top features, operator verdict |
-| `maintenance_events` | relational | work orders, failures — ground truth for RUL |
-| `model_versions` | relational | artefact URI, metrics, training data window |
+```
+sites 1 ──< assets 1 ──< sensors 1 ──< sensor_readings
+(code)      (site_id, tag)   (asset_id, tag)   PK (sensor_id, time)
+```
+
+| Table | Kind | Status | Notes |
+|---|---|---|---|
+| `sites` | relational | **Built** | unique `code`, IANA `timezone` |
+| `assets` | relational | **Built** | unique `(site_id, tag)`; type & status as VARCHAR + CHECK; rated power/speed > 0 |
+| `sensors` | relational | **Built** | unique `(asset_id, tag)`; unit, sampling rate, mount point; thresholds with CHECK `alarm_low ≤ warn_low < warn_high ≤ alarm_high` |
+| `sensor_readings` | Timescale hypertable | **Built** | 1-day chunks, compressed after 7 days (segment by `sensor_id`); plain table when TimescaleDB is absent |
+| `readings_1m` | continuous aggregate | Planned (M2) | min/max/avg per minute for dashboards |
+| retention policy | — | Planned | decide once real data volumes are known |
+| `anomalies` | relational | Planned (M3) | detector, score, window, SHAP top features, operator verdict |
+| `maintenance_events` | relational | Planned (M4) | work orders, failures — ground truth for RUL |
+| `model_versions` | relational | Planned (M3) | artefact URI, metrics, training data window |
+
+Design notes:
+
+- **Enums as VARCHAR + CHECK**, not native PostgreSQL enums, so adding a value is a one-line
+  constraint change.
+- **Thresholds are validated twice**: in the API (PATCH checks the *merged* stored + new values)
+  and by database CHECK constraints for any writer that bypasses the API.
+- **No surrogate key on readings.** `(sensor_id, time)` is the natural key and the index that
+  per-sensor time-range queries use; it also rejects duplicate samples.
 
 ## 6. Frontend
 
@@ -127,15 +161,17 @@ Both clients talk only to the API; the API base URL is a public build-time varia
 - CORS origins are an explicit allow-list from configuration.
 - Mosquitto allows anonymous access **for local development only** — must be locked down
   (password file, ACLs, TLS) before any shared deployment.
-- Not yet built: authentication/authorisation (planned: JWT with role-based access for
-  operator / engineer / admin).
+- **Not yet built: authentication/authorisation** (planned: JWT with role-based access for
+  operator / engineer / admin). Since milestone 1 the API has *write* endpoints with no auth —
+  anyone who can reach it can create, change or delete configuration. Keep it on localhost
+  until milestone 6.
 
 ## 9. Roadmap
 
 | Milestone | Scope |
 |---|---|
-| 0 — Foundation | ✅ This commit: monorepo, three apps booting, compose, CI, docs |
-| 1 — Domain + storage | Asset/sensor models, Alembic migrations, Timescale hypertable, CRUD API |
+| 0 — Foundation | ✅ Monorepo, three apps booting, compose, CI, docs |
+| 1 — Domain + storage | ✅ Site/asset/sensor models, migration 0001, Timescale hypertable, CRUD + readings API, seed |
 | 2 — Telemetry | MQTT simulator, ingestion worker, WebSocket live stream, web charts |
 | 3 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI |
 | 4 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
