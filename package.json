@@ -9,7 +9,7 @@
     "dev:api": "cd services/api && .venv/bin/uvicorn app.main:app --reload --port 8000",
     "check:web": "npm --prefix apps/web run lint && npm --prefix apps/web run typecheck",
     "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck",
-    "check:api": "cd services/api && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy app && .venv/bin/pytest -q",
+    "check:api": "cd services/api && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy app tests && .venv/bin/pytest -q",
     "check": "npm run check:api && npm run check:web && npm run check:mobile",
     "infra:up": "docker compose up -d db redis mqtt",
     "infra:down": "docker compose down"

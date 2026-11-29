@@ -11,11 +11,32 @@ cp .env.example .env          # then edit values
 
 | Command | Purpose |
 |---|---|
-| `.venv/bin/pytest` | Tests (no database required) |
-| `.venv/bin/ruff check . && .venv/bin/ruff format --check .` | Lint + format |
-| `.venv/bin/mypy app` | Strict type check |
-| `.venv/bin/alembic revision --autogenerate -m "msg"` | New migration (needs PostgreSQL) |
 | `.venv/bin/alembic upgrade head` | Apply migrations |
+| `.venv/bin/alembic check` | Fail if models and migrations have drifted |
+| `.venv/bin/python -m app.scripts.seed` | Load **sample** config data (demo site, pump, motor, 7 sensors); idempotent |
+| `TEST_DATABASE_URL=... .venv/bin/pytest` | Full test suite (see below) |
+| `.venv/bin/ruff check . && .venv/bin/ruff format --check .` | Lint + format |
+| `.venv/bin/mypy app tests` | Strict type check |
+
+### Tests
+
+Database tests need a real, **disposable** PostgreSQL database — it is migrated up, down and up
+again, and truncated after every test:
+
+```bash
+createdb industrialtwin_test
+TEST_DATABASE_URL=postgresql+asyncpg://$USER@localhost:5432/industrialtwin_test .venv/bin/pytest
+```
+
+Without `TEST_DATABASE_URL` only the database-free tests run and the rest are skipped. CI sets
+`REQUIRE_DB_TESTS=1`, which turns that skip into a failure. The hypertable test is skipped unless
+the database has TimescaleDB (CI uses the TimescaleDB image, so it runs there).
+
+### TimescaleDB
+
+Migration `0001` turns `sensor_readings` into a hypertable (1-day chunks, compression after
+7 days) **only if the `timescaledb` extension is available**. On plain PostgreSQL — e.g.
+Postgres.app — it stays an ordinary table with the same schema and API behaviour.
 
 Layout:
 
@@ -24,9 +45,11 @@ app/
   main.py            # app factory, CORS, router mounting
   core/              # settings (env-driven), logging
   db/                # declarative Base, async engine/session
-  models/            # SQLAlchemy ORM models (empty — next milestone)
+  models/            # Site, Asset, Sensor, SensorReading
   schemas/           # Pydantic request/response models
-  api/v1/routes/     # versioned route modules
+  api/deps.py        # session, pagination, 404/409 helpers
+  api/v1/routes/     # health, sites, assets, sensors
+  scripts/seed.py    # sample data loader
 migrations/          # Alembic (async)
 tests/
 ```

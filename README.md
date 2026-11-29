@@ -7,8 +7,9 @@ IndustrialTwin AI mirrors rotating industrial equipment (pumps, motors, compress
 predicts remaining useful life, and explains every prediction. It is software-first: simulated
 sensor data today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 0 — foundation.** The web app, mobile app and API run and talk to
-> each other; the data, simulator and ML layers are designed but not yet built. See
+> **Current stage: Milestone 1 — asset & sensor data model.** The apps run and talk to each
+> other, and the API manages sites, assets and sensors in PostgreSQL/TimescaleDB. Telemetry
+> ingestion, the simulator and the ML layers are designed but not yet built. See
 > [Roadmap](#roadmap) — nothing below is described as working unless it is.
 
 ## Tech stack
@@ -84,7 +85,23 @@ Replace every `change-me` value. `.env*` files are git-ignored.
 npm run infra:up
 ```
 
-### 4. Run the apps (separate terminals)
+### 4. Create the schema and (optionally) sample data
+
+```bash
+cd services/api && .venv/bin/alembic upgrade head
+```
+
+```bash
+cd services/api && .venv/bin/python -m app.scripts.seed
+```
+
+The seed loads a fictional demo site with one pump, one motor and seven sensors — sample
+configuration only, no readings.
+
+No Docker? A local PostgreSQL works too (e.g. Postgres.app): point `DATABASE_URL` in
+`services/api/.env` at it. TimescaleDB is optional; without it readings use a plain table.
+
+### 5. Run the apps (separate terminals)
 
 ```bash
 npm run dev:api
@@ -122,6 +139,10 @@ CI runs the same plus `next build` and a Docker image build.
 ## What works today
 
 - API boots with env-driven config; `/api/v1/health` probes PostgreSQL and Redis for real.
+- Sites → assets → sensors data model with CRUD endpoints, filtering, pagination and
+  integrity rules (unique tags, threshold ordering, no cascading deletes); a read endpoint for
+  a sensor's raw readings. Readings are stored in a TimescaleDB hypertable when available.
+  See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#4-backend-servicesapi) for the endpoint list.
 - Web dashboard: dark industrial UI, live platform-status card, interactive 3D pump-skid model
   (geometry only — not yet bound to telemetry).
 - Mobile app: dark-themed overview with the same live platform status.
@@ -132,8 +153,8 @@ CI runs the same plus `next build` and a Docker image build.
 | Milestone | Scope | Status |
 |---|---|---|
 | 0 | Foundation — monorepo, apps boot, compose, CI, docs | ✅ Done |
-| 1 | Asset/sensor domain model, migrations, Timescale hypertable, CRUD API | Next |
-| 2 | MQTT simulator, ingestion worker, live WebSocket stream, charts | Planned |
+| 1 | Asset/sensor domain model, migrations, Timescale hypertable, CRUD API | ✅ Done |
+| 2 | MQTT simulator, ingestion worker, live WebSocket stream, charts | Next |
 | 3 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Planned |
 | 4 | RUL prediction (XGBoost) with SHAP explanations | Planned |
 | 5 | Bind live telemetry to the 3D twin | Planned |
@@ -146,4 +167,6 @@ Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - No credentials are committed; all configuration is via environment variables.
 - The Mosquitto config allows anonymous connections **for local development only**.
-- Authentication is not implemented yet (milestone 6) — do not expose this stack publicly.
+- Authentication is not implemented yet (milestone 6). The API's create/update/delete
+  endpoints are open to anyone who can reach it — keep it on localhost; do not expose this
+  stack publicly.
