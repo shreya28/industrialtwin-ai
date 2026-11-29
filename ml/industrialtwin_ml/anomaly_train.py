@@ -140,6 +140,8 @@ def _evaluate(
         normal_n = normal_fp = 0
         per_fault: dict[str, dict[str, list[float]]] = {}
         for life in lives:
+            if life.life_id not in flags_by_life:  # its machine type has no model (too little data)
+                continue
             flags = flags_by_life[life.life_id][method].reindex(life.normalized.index).fillna(False)
             normal_n += int(life.normal.sum())
             normal_fp += int((flags & life.normal).sum())
@@ -181,6 +183,7 @@ def build_anomaly_layer(
 
     # --- normal-behaviour models, one per machine type -------------------------------------
     models: dict[str, NormalBehaviourModel] = {}
+    skipped: list[str] = []
     libraries: dict[str, FaultLibrary | None] = {}
     flags_by_life: dict[str, dict[str, pd.Series]] = {}
     novelty_eval: dict[str, dict[str, float]] = {}
@@ -190,6 +193,7 @@ def build_anomaly_layer(
         te = [d for d in parts["test"] if d.machine_type == mtype]
         if sum(int(d.normal.sum()) for d in tr) < 200 or not va:
             logger.warning("anomaly: skipping %s (too little normal data)", mtype)
+            skipped.append(mtype)
             continue
         logger.info("anomaly: fitting normal behaviour for %s", mtype)
         model = NormalBehaviourModel(mtype, seed=seed).fit(
@@ -322,6 +326,9 @@ def build_anomaly_layer(
             "normal_minutes": {
                 t: {"train": m.n_train, "validation": m.n_validation} for t, m in models.items()
             },
+            # Machine types without enough normal data get no anomaly model: their machines
+            # are assessed as "uncertain" and their test lives are not in the evaluation.
+            "skipped_machine_types": skipped,
             "positive_definition": (
                 "physical fault active (overheating, pressure drop, power surge), or gradual "
                 f"fault (degradation, bearing wear) once health < {GRADUAL_VISIBLE_HEALTH}"

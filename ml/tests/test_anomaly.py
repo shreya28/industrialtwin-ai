@@ -240,3 +240,24 @@ def test_minutes_and_features_columns_unchanged() -> None:
     norm = normalize(to_minutely(life), LIMITS)
     assert set(norm.columns) >= set(SENSORS)
     assert len(FEATURE_COLUMNS) == len(set(FEATURE_COLUMNS))
+
+
+def test_machine_type_with_too_little_normal_data_is_skipped_not_fatal() -> None:
+    """Regression (CI e2e): a type without enough normal minutes got no model, and the
+    evaluation then crashed looking up its test lives."""
+    rich = [make_history(f"PMP-{i}", "pump", seed=i, lives=6, faults=KNOWN) for i in (1, 2)]
+    sparse = make_history("GBX-1", "gearbox", seed=9, lives=3)
+    # Keep only 150 minutes per life: far too few normal minutes to model gearboxes.
+    from industrialtwin_ml.data import split_lives
+
+    sparse.readings = pd.concat(life.iloc[:150] for life in split_lives(sparse.readings))
+    bundle = train([*rich, sparse], algorithms=("random_forest",), stride=15)
+    layer = bundle["anomaly"]
+    assert (
+        "gearbox" not in layer["models"]
+        and "gearbox" in layer["evaluation"]["skipped_machine_types"]
+    )
+    assert "pump" in layer["models"]
+    life = _fresh_life(seed=701)
+    result = Predictor(bundle).assess(life.iloc[:200], LIMITS, "gearbox")
+    assert result is not None and result.status == "uncertain"
