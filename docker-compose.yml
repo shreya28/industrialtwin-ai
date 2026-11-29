@@ -1,5 +1,7 @@
 # IndustrialTwin AI — local development stack.
-# Usage: cp .env.example .env  (set real passwords)  &&  docker compose up -d
+# Usage: cp .env.example .env  (set real passwords)  &&  docker compose up -d --build
+# Starts: TimescaleDB, Redis, Mosquitto, API (after migrations + fleet registration),
+# the machine simulator and the web dashboard (http://localhost:3000).
 # All credentials come from .env; none are hardcoded here.
 
 name: industrialtwin
@@ -46,23 +48,87 @@ services:
     volumes:
       - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mqtt-data:/mosquitto/data
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "localhost", "-t", "healthcheck", "-m", "ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
-  api:
+  # One-shot: apply migrations, then register the simulated fleet (idempotent).
+  api-init:
     build:
-      context: ./services/api
-    restart: unless-stopped
-    environment:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment: &api-env
       ENVIRONMENT: ${ENVIRONMENT:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379/0
-    ports:
-      - "${API_PORT:-8000}:8000"
+      MQTT_HOST: mqtt
+      MQTT_PORT: 1883
+    volumes:
+      - ./services/simulator/fleet.json:/fleet/fleet.json:ro
+    command: >-
+      sh -c "alembic upgrade head &&
+             python -m app.scripts.register_fleet /fleet/fleet.json"
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    restart: unless-stopped
+    environment: *api-env
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      api-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
       redis:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+
+  simulator:
+    build:
+      context: .
+      dockerfile: services/simulator/Dockerfile
+    restart: unless-stopped
+    environment:
+      SIM_MQTT_HOST: mqtt
+      SIM_MQTT_PORT: 1883
+      SIM_PUBLISH_INTERVAL_S: ${SIM_PUBLISH_INTERVAL_S:-1}
+      SIM_TIME_SCALE: ${SIM_TIME_SCALE:-1}
+      SIM_AUTOSTART: ${SIM_AUTOSTART:-true}
+      SIM_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      mqtt:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        # The URL the *browser* uses to reach the API (published API port on the host).
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:

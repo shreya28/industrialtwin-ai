@@ -1,0 +1,97 @@
+"""Wires MQTT, ingestion, the offline watchdog and the simulator gateway together, and ties
+their background tasks to the FastAPI lifespan."""
+
+import asyncio
+import contextlib
+import logging
+
+from fastapi import Request
+from industrialtwin_common.mqtt import MqttService, MqttSettings
+from industrialtwin_common.topics import (
+    ROOT,
+    SIMULATOR_SEGMENT,
+    SIMULATOR_STATUS_SUBSCRIPTION,
+    TELEMETRY_SUBSCRIPTION,
+)
+
+from app.core.config import Settings
+from app.telemetry.hub import Hub
+from app.telemetry.ingest import IngestService
+from app.telemetry.registry import MachineRegistry
+from app.telemetry.simulator import SimulatorGateway
+
+logger = logging.getLogger(__name__)
+
+
+class TelemetryRuntime:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.hub = Hub()
+        self.registry = MachineRegistry()
+        self.ingest = IngestService(
+            self.registry,
+            self.hub,
+            batch_size=settings.ingest_batch_size,
+            flush_interval_s=settings.ingest_flush_interval_s,
+            queue_size=settings.ingest_queue_size,
+            stale_after_s=settings.machine_stale_after_s,
+        )
+        self.simulator = SimulatorGateway(self.hub, timeout_s=settings.simulator_command_timeout_s)
+        self.mqtt: MqttService | None = None
+        if settings.mqtt_enabled:
+            self.mqtt = MqttService(
+                MqttSettings(
+                    host=settings.mqtt_host,
+                    port=settings.mqtt_port,
+                    client_id=settings.mqtt_client_id,
+                    username=settings.mqtt_username,
+                    password=settings.mqtt_password,
+                    # Readings published while the API is restarting are queued by the
+                    # broker and delivered on reconnect; ingest de-duplicates redeliveries.
+                    clean_session=not settings.mqtt_persistent_session,
+                ),
+                subscriptions=[(TELEMETRY_SUBSCRIPTION, 1), (SIMULATOR_STATUS_SUBSCRIPTION, 1)],
+                on_message=self._route,
+            )
+            self.simulator.mqtt = self.mqtt
+        self._tasks: list[asyncio.Task[None]] = []
+
+    async def _route(self, topic: str, payload: bytes) -> None:
+        parts = topic.split("/")
+        if len(parts) == 4 and parts[0] == ROOT and parts[2] == SIMULATOR_SEGMENT:
+            await self.simulator.handle_status(topic, payload)
+        else:
+            await self.ingest.handle_message(topic, payload)
+
+    async def start(self) -> None:
+        try:
+            await self.registry.refresh()
+            await self.ingest.load_states()
+        except Exception:
+            # The database may still be starting; the registry reloads on first use.
+            logger.exception("Could not load machines/states at startup; continuing")
+        self._tasks = [
+            asyncio.create_task(self.ingest.run_writer(), name="ingest-writer"),
+            asyncio.create_task(self.ingest.run_watchdog(), name="offline-watchdog"),
+        ]
+        if self.mqtt is not None:
+            self._tasks.append(asyncio.create_task(self.mqtt.run(), name="mqtt"))
+        else:
+            logger.info("MQTT ingestion disabled (MQTT_ENABLED=false)")
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._tasks = []
+        try:
+            await self.ingest.drain()
+        except Exception:
+            logger.exception("Could not write queued readings during shutdown")
+
+
+def get_runtime(request: Request) -> TelemetryRuntime:
+    runtime: TelemetryRuntime = request.app.state.telemetry
+    return runtime

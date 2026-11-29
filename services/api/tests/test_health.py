@@ -26,8 +26,13 @@ async def test_health_ok_when_all_dependencies_respond(
     monkeypatch.setattr(health, "_check_postgres", _ok)
     monkeypatch.setattr(health, "_make_redis_check", lambda _url: _ok)
     body = (await client.get("/api/v1/health")).json()
-    assert body["status"] == "ok"
-    assert all(d["status"] == "ok" and d["latency_ms"] is not None for d in body["dependencies"])
+    assert body["status"] == "ok"  # "disabled" does not degrade health
+    deps = {d["name"]: d for d in body["dependencies"]}
+    assert all(
+        deps[n]["status"] == "ok" and deps[n]["latency_ms"] is not None
+        for n in ("postgres", "redis")
+    )
+    assert deps["mqtt"]["status"] == "disabled"
 
 
 async def test_health_degraded_reports_failing_dependency(
@@ -43,4 +48,5 @@ async def test_health_degraded_reports_failing_dependency(
     assert states == {
         "postgres": ("unavailable", "ConnectionRefusedError"),
         "redis": ("ok", None),
+        "mqtt": ("disabled", "MQTT_ENABLED=false"),
     }

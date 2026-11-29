@@ -14,6 +14,7 @@ cp .env.example .env          # then edit values
 | `.venv/bin/alembic upgrade head` | Apply migrations |
 | `.venv/bin/alembic check` | Fail if models and migrations have drifted |
 | `.venv/bin/python -m app.scripts.seed` | Load **sample** config data (demo site, pump, motor, 7 sensors); idempotent |
+| `.venv/bin/python -m app.scripts.register_fleet ../simulator/fleet.json` | Register the simulated fleet (site, 10 machines, limit sensors); idempotent |
 | `TEST_DATABASE_URL=... .venv/bin/pytest` | Full test suite (see below) |
 | `.venv/bin/ruff check . && .venv/bin/ruff format --check .` | Lint + format |
 | `.venv/bin/mypy app tests` | Strict type check |

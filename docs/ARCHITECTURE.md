@@ -1,180 +1,267 @@
 # IndustrialTwin AI — Architecture
 
-> Status legend: **Built** = exists and runs today · **Planned** = designed, not yet implemented.
+> Status legend: **Built** = exists and is tested · **Planned** = designed, not yet implemented.
 
 ## 1. Purpose
 
 IndustrialTwin AI is a self-learning digital twin for industrial rotating equipment. It ingests
-sensor telemetry, mirrors each asset's state in a live 3D model, detects anomalies, predicts
-remaining useful life (RUL), explains its predictions, and adapts as operators give feedback.
+sensor telemetry, mirrors each machine's state, detects anomalies, predicts remaining useful
+life (RUL), explains its predictions, and adapts as operators give feedback.
 
 The system is software-first: a Python simulator stands in for physical sensors, and real IoT
-hardware replaces it later without changes downstream (same MQTT contract).
+hardware replaces it later without changes downstream (same MQTT contract and message schema).
 
 ## 2. System context
 
 ```
-                ┌──────────────────────┐
-                │  Sensor simulator    │  (Planned)  ── later: real IoT gateways
-                │  Python + paho-mqtt  │
-                └──────────┬───────────┘
-                           │ MQTT  plant/{site}/{asset}/telemetry
-                           ▼
-                ┌──────────────────────┐
-                │ Eclipse Mosquitto    │  (Built: compose service)
-                └──────────┬───────────┘
-                           │ subscribe
-                           ▼
-┌──────────────┐   ┌──────────────────────────────┐   ┌───────────────────────┐
-│ Web (Next.js)│◄──┤  API service (FastAPI)       ├──►│ PostgreSQL+TimescaleDB│
-│ Mobile (Expo)│   │  REST + WebSocket (planned)  │   │ (Built: compose)      │
-└──────────────┘   │  ingestion worker (planned)  ├──►│ Redis (Built: compose)│
-                   │  inference (planned)         │   └───────────────────────┘
-                   └──────────────┬───────────────┘
-                                  │ loads exported artefacts
-                                  ▼
-                   ┌──────────────────────────────┐
-                   │ ML package (planned)         │
-                   │ PyTorch · scikit-learn ·     │
-                   │ XGBoost · SHAP               │
-                   └──────────────────────────────┘
+┌───────────────────────────┐
+│ Simulator (Built)         │  10 machines, physics model, 7 fault scenarios
+│ later: real IoT gateways  │  publishes every N s (configurable)
+└─────────────┬─────────────┘
+              │ MQTT QoS 1   industrialtwin/{factory}/{machine}/telemetry
+              │              industrialtwin/{factory}/simulator/{command,status}
+              ▼
+┌───────────────────────────┐
+│ Eclipse Mosquitto (Built) │
+└─────────────┬─────────────┘
+              │ persistent session (queues QoS 1 while the API restarts)
+              ▼
+┌───────────────────────────────────────┐     ┌──────────────────────────────┐
+│ API — FastAPI (Built)                 │────►│ PostgreSQL + TimescaleDB     │
+│  MQTT ingest → validate → state →     │     │  machine_readings (hypertable)│
+│  batch insert (dedup) → WebSocket     │     │  machine_states, assets, ... │
+│  offline watchdog · simulator gateway │     └──────────────────────────────┘
+│  REST /api/v1 · WS /api/v1/ws/live    │
+└───────────────┬───────────────────────┘
+                │ REST snapshot + WebSocket events
+                ▼
+┌──────────────────────────────┐        ┌───────────────────────────────┐
+│ Web dashboard (Built)        │        │ ML package (Planned, M3–M4)    │
+│ Mobile companion (Built,     │        │ PyTorch · scikit-learn ·       │
+│ health view only)            │        │ XGBoost · SHAP                 │
+└──────────────────────────────┘        └───────────────────────────────┘
 ```
 
 ## 3. Repository layout
 
 | Path | What | Status |
 |---|---|---|
-| `apps/web` | Next.js 16 (App Router), React 19, TypeScript strict, Tailwind v4, shadcn/ui, React Three Fiber | Built (foundation) |
-| `apps/mobile` | Expo SDK 58, React Native, Expo Router, TypeScript strict | Built (foundation) |
-| `services/api` | FastAPI, SQLAlchemy 2 (async), Pydantic v2, Alembic, Redis client | Built (foundation) |
-| `services/simulator` | MQTT sensor simulator | Planned |
+| `apps/web` | Next.js 16, React 19, Tailwind v4, shadcn/ui, Recharts, React Three Fiber | Built |
+| `apps/mobile` | Expo SDK 58, Expo Router | Built (health view) |
+| `services/api` | FastAPI, SQLAlchemy 2 (async), Alembic, aiomqtt, WebSockets | Built |
+| `services/simulator` | asyncio MQTT simulator + `fleet.json` | Built |
+| `libs/python/industrialtwin-common` | Shared MQTT service, topics, message + fleet schemas | Built |
 | `ml` | Training/evaluation package | Planned |
-| `infra` | Mosquitto config, Postgres init SQL | Built |
-| `docker-compose.yml` | db, redis, mqtt, api | Built (not yet run — see README) |
-| `.github/workflows/ci.yml` | Lint, types, tests, builds | Built |
+| `infra` | Mosquitto config, Postgres init SQL, dev broker config | Built |
+| `docker-compose.yml` | db, redis, mqtt, api-init, api, simulator, web | Built — e2e verified locally; also runs in CI |
+| `scripts/e2e_smoke.sh` | Full-stack end-to-end test | Built |
 
 **Why not npm workspaces?** Next.js and Expo pin different React/React Native toolchains;
-hoisting them into one `node_modules` causes subtle version conflicts. Each app owns its
-dependencies; the root `package.json` is only a task runner.
+hoisting them into one `node_modules` causes version conflicts. Each app owns its dependencies;
+the root `package.json` is only a task runner.
 
-## 4. Backend (`services/api`)
+**Why a shared Python library?** Topics, message schemas and the fleet file cross process
+boundaries. Defining them once (`industrialtwin_common`) means the simulator, the API and future
+hardware gateways cannot drift apart — a schema change breaks the build, not production.
+
+## 4. Telemetry pipeline (milestone 2)
+
+### 4.1 MQTT contract
+
+| Topic | Direction | QoS | Retained | Payload schema |
+|---|---|---|---|---|
+| `industrialtwin/{factory_id}/{machine_id}/telemetry` | device → platform | 1 | no | `industrialtwin.telemetry.v1` |
+| `industrialtwin/{factory_id}/simulator/command` | platform → simulator | 1 | no | `industrialtwin.simulator.command.v1` |
+| `industrialtwin/{factory_id}/simulator/status` | simulator → platform | 1 | yes (+ last will) | `industrialtwin.simulator.status.v1` |
+
+Identifiers are upper-case `[A-Z0-9_-]` (which also excludes MQTT wildcards); `factory_id` is
+the site code and `machine_id` the asset tag. Telemetry payload:
+
+```json
+{
+  "schema": "industrialtwin.telemetry.v1",
+  "message_id": "uuid", "factory_id": "PLANT-A", "machine_id": "PMP-101",
+  "timestamp": "2026-11-29T08:34:37.235Z", "seq": 23,
+  "metrics": {"temperature_c": 66.1, "vibration_mm_s": 2.1, "pressure_bar": 7.30,
+              "current_a": 75.7, "power_kw": 45.1, "rpm": 2950, "utilization_pct": 69.9},
+  "sim": {"scenario": null, "health": 0.96}
+}
+```
+
+`metrics.*` may be `null` (sensor reported nothing). `sim` is simulator ground truth, absent for
+real hardware, and is stored so ML models can be evaluated against known faults.
+
+### 4.2 Validation (rejected messages are counted and logged, never stored)
+
+- Topic shape and identifiers; topic identity must equal payload identity.
+- Strict schema: unknown fields rejected; timestamps must be timezone-aware (normalised to UTC)
+  and at most 5 minutes in the future; values must be finite and physically plausible
+  (e.g. −50…400 °C) — operating limits are a separate, per-machine concern.
+- The machine must be registered (`register_fleet`); unknown devices are never auto-created.
+
+### 4.3 Ingestion
+
+`IngestService` (in `app/telemetry/ingest.py`) keeps the MQTT receive loop fast: it only
+validates, evaluates state and enqueues. A writer task drains the queue in batches (up to 500
+rows or 0.5 s), then in one transaction:
+
+1. `INSERT … ON CONFLICT (asset_id, time) DO NOTHING RETURNING` — duplicates (QoS 1
+   redelivery) are dropped by the primary key, including duplicates inside one batch.
+2. Upserts `machine_states` for machines whose newest stored reading changed state.
+3. After commit, broadcasts the stored readings to WebSocket subscribers.
+
+Failed writes are retried three times, then counted as dropped. Late (out-of-order) readings
+are stored but do not move a machine's current state.
+
+### 4.4 Machine states
+
+Evaluated per reading against limits stored on the machine's sensors (one sensor per metric,
+created by `register_fleet` from `fleet.json`). Worst metric wins:
+
+| State | Rule |
+|---|---|
+| CRITICAL | value at/beyond an alarm limit |
+| WARNING | value at/beyond a warning limit, or a sensor sent no value |
+| DEGRADED | within 25 % of the warning→alarm distance before the warning limit (scale-free) |
+| NORMAL | otherwise |
+| OFFLINE | no telemetry for `MACHINE_STALE_AFTER_S` (10 s) — set by a watchdog task |
+
+Operating limits were calibrated from 3 simulated days of *healthy* running (warning ≈ healthy
+p99.5 + margin), the way OEM limits are fixed — so machines that start in poor condition run
+closer to them, and every scenario pushes every machine past at least a warning limit (tested).
+
+### 4.5 Real-time delivery
+
+`/api/v1/ws/live` streams JSON events: `hello`, `readings` (batched), `state`, `simulator`,
+`heartbeat` (15 s). An in-process hub gives each client a bounded queue; a slow client drops
+its oldest events instead of slowing ingestion. Clients load a REST snapshot first, then apply
+events, and reconnect with exponential backoff.
+
+*Scaling note:* the hub is per process. Running several API workers would need a shared bus
+(e.g. Redis pub/sub) — not needed at this scale.
+
+### 4.6 Simulator control
+
+The API publishes a command with a `command_id` and waits (3 s) for a status message whose
+`last_command` echoes it — so `200` means the simulator applied the command. `503` = broker or
+simulator unavailable, `504` = no acknowledgement, `422` = the simulator refused it.
+
+### 4.7 Reliability
+
+- Both MQTT clients reconnect with exponential backoff + jitter and re-subscribe.
+- The API uses a persistent MQTT session (fixed client id, `clean_session=false`): Mosquitto
+  queues QoS 1 telemetry while the API restarts, and ingest de-duplicates any redelivery.
+  Checked by `scripts/e2e_smoke.sh` (restarts the API mid-stream and checks for gaps — passed
+  with Mosquitto, largest gap 1.0 s); not verifiable with `amqtt`, which drops anonymous sessions.
+- The simulator's retained status plus a last-will message mark it offline if it dies.
+- The API starts even if PostgreSQL or the broker are down; `/health` reports each dependency.
+
+## 5. Backend (`services/api`)
 
 ```
 app/
-  main.py              create_app(): CORS, lifespan, router mounting
-  core/config.py       pydantic-settings; every secret/URL from environment
-  core/logging.py
-  db/base.py           DeclarativeBase with deterministic constraint naming
-  db/session.py        lazy async engine (API boots even if DB is down)
-  models/              ORM models (empty)
-  schemas/             Pydantic I/O models
-  api/v1/router.py     versioned router
-  api/v1/routes/       one module per resource
-migrations/            Alembic (async template), URL from DATABASE_URL
+  main.py                create_app(): CORS, routers, TelemetryRuntime in lifespan
+  core/config.py         pydantic-settings (env only)
+  db/                    Base (naming convention), async engine + session factory
+  models/                Site, Asset, Sensor, SensorReading, MachineReading, MachineStateRecord
+  schemas/               Pydantic I/O models
+  telemetry/             registry, state rules, ingest, hub, simulator gateway, queries, runtime
+  api/v1/routes/         health, sites, assets, sensors, machines, dashboard, simulator, live
+  scripts/               seed (M1 sample), register_fleet (fleet.json → DB)
+migrations/              0001 assets & sensors · 0002 machine telemetry
 ```
 
-**Built endpoints** (all under `/api/v1` unless noted)
+**Endpoints** (under `/api/v1` unless noted)
 
 | Method | Path | Behaviour |
 |---|---|---|
-| GET | `/healthz` (root) | Liveness only (`{"status":"alive"}`) |
-| GET | `/health` | Probes PostgreSQL (`SELECT 1`) and Redis (`PING`) with timeouts; `ok` or `degraded` |
-| GET, POST | `/sites` | List (`q`, `limit`, `offset`) / create |
-| GET, PATCH, DELETE | `/sites/{id}` | Read / partial update / delete (409 while it has assets) |
-| GET, POST | `/assets` | List (`site_id`, `asset_type`, `status`, `q`) / create |
-| GET, PATCH, DELETE | `/assets/{id}` | Read / update (site is immutable) / delete (409 while it has sensors) |
-| GET, POST | `/sensors` | List (`asset_id`, `sensor_type`, `is_active`) / create |
-| GET, PATCH, DELETE | `/sensors/{id}` | Read / update (asset is immutable) / delete (409 once it has readings — deactivate instead) |
-| GET | `/sensors/{id}/readings` | Raw readings in `[start, end)`, max 7-day window, oldest first, `truncated` flag |
-| GET | `/docs` (root) | OpenAPI UI (disabled when `ENVIRONMENT=production`) |
+| GET | `/healthz` (root) | Liveness only |
+| GET | `/health` | PostgreSQL + Redis probes, MQTT connection state |
+| GET, POST · GET, PATCH, DELETE | `/sites`, `/sites/{id}` | Site CRUD (M1) |
+| GET, POST · GET, PATCH, DELETE | `/assets`, `/assets/{id}` | Asset CRUD (M1) |
+| GET, POST · GET, PATCH, DELETE | `/sensors`, `/sensors/{id}` | Sensor CRUD incl. limits (M1) |
+| GET | `/sensors/{id}/readings` | Per-sensor narrow readings (M1) |
+| GET | `/sensors/latest` | Latest telemetry frame per reporting machine |
+| GET | `/machines` | Machines with state, reasons and latest reading; filters `factory_id`, `machine_type`, `state` |
+| GET | `/machines/{id}` | Detail incl. operating limits per metric |
+| GET | `/machines/{id}/readings` | History `[start,end)` ≤ 7 days, raw or averaged with `bucket_s` (`date_bin`) |
+| GET | `/dashboard/overview` | Fleet KPIs computed from stored states + latest readings, ingest counters |
+| GET | `/simulator/status` | Last simulator status |
+| POST | `/simulator/start`, `/stop`, `/configure` | Control (interval, time scale, enabled machines) |
+| POST | `/simulator/machines/{machine_id}/scenario`, `/reset` | Inject / clear a fault scenario |
+| WS | `/ws/live` | Live event stream |
 
-**API conventions**
+Conventions: lists return `{items,total,limit,offset}`; tags upper-case; PATCH rejects unknown
+fields; 404 / 409 / 422 as in milestone 1; deletes never cascade.
 
-- Lists return `{items, total, limit, offset}`; `limit` is 1–100 (default 50).
-- Tags and site codes are normalised to upper case (`pmp-01` → `PMP-01`) and unique per parent.
-- PATCH bodies reject unknown fields and `null` for required fields; optional fields accept `null`.
-- Errors: 404 unknown id · 409 duplicate tag/code or delete blocked by children ·
-  422 validation (including sensor threshold ordering).
-- Deletes never cascade. History is protected by `ON DELETE RESTRICT`; retire equipment with
-  `status=decommissioned` and sensors with `is_active=false`.
-
-**Design decisions**
-
-- *Lazy engine.* Dependencies are probed, not assumed; the UI shows real state.
-- *Async throughout* (asyncpg, redis.asyncio) — ingestion will be I/O-bound.
-- *Strict typing:* `mypy --strict`, Ruff with security (`S`) and async (`ASYNC`) rules.
-
-## 5. Data model
+## 6. Data model
 
 ```
-sites 1 ──< assets 1 ──< sensors 1 ──< sensor_readings
-(code)      (site_id, tag)   (asset_id, tag)   PK (sensor_id, time)
+sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sensor_id, time)
+                  │
+                  ├──< machine_readings  PK (asset_id, time)   wide: 7 metrics + state
+                  └──1 machine_states    PK asset_id           current state + reasons
 ```
 
 | Table | Kind | Status | Notes |
 |---|---|---|---|
-| `sites` | relational | **Built** | unique `code`, IANA `timezone` |
-| `assets` | relational | **Built** | unique `(site_id, tag)`; type & status as VARCHAR + CHECK; rated power/speed > 0 |
-| `sensors` | relational | **Built** | unique `(asset_id, tag)`; unit, sampling rate, mount point; thresholds with CHECK `alarm_low ≤ warn_low < warn_high ≤ alarm_high` |
-| `sensor_readings` | Timescale hypertable | **Built** | 1-day chunks, compressed after 7 days (segment by `sensor_id`); plain table when TimescaleDB is absent |
-| `readings_1m` | continuous aggregate | Planned (M2) | min/max/avg per minute for dashboards |
-| retention policy | — | Planned | decide once real data volumes are known |
-| `anomalies` | relational | Planned (M3) | detector, score, window, SHAP top features, operator verdict |
-| `maintenance_events` | relational | Planned (M4) | work orders, failures — ground truth for RUL |
-| `model_versions` | relational | Planned (M3) | artefact URI, metrics, training data window |
+| `sites`, `assets`, `sensors` | relational | **Built** (M1) | sensors carry warn/alarm limits; types now include `power`, `utilization` |
+| `sensor_readings` | hypertable | **Built** (M1) | narrow per-channel store for arbitrary hardware channels |
+| `machine_readings` | hypertable | **Built** (M2) | one row per machine per frame; 1-day chunks, compression after 7 days (segment by `asset_id`); `id` = publisher message id; `state` at ingest; `sim_scenario`/`sim_health` ground truth |
+| `machine_states` | relational | **Built** (M2) | upserted per batch; `reasons` JSONB |
+| `readings_1m` | continuous aggregate | Planned | bucketed queries use `date_bin` for now |
+| retention policy | — | Planned | decide once data volumes are known |
+| `anomalies`, `model_versions` | relational | Planned (M3) | |
+| `maintenance_events` | relational | Planned (M4) | |
 
-Design notes:
+**Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
+carries the same seven metrics, so a wide row is compact, inserts as one row and feeds ML
+feature windows directly. The narrow table remains for hardware with arbitrary channels.
 
-- **Enums as VARCHAR + CHECK**, not native PostgreSQL enums, so adding a value is a one-line
-  constraint change.
-- **Thresholds are validated twice**: in the API (PATCH checks the *merged* stored + new values)
-  and by database CHECK constraints for any writer that bypasses the API.
-- **No surrogate key on readings.** `(sensor_id, time)` is the natural key and the index that
-  per-sensor time-range queries use; it also rejects duplicate samples.
+## 7. Frontend
 
-## 6. Frontend
+**Web** — dark industrial design tokens in `apps/web/src/app/globals.css`.
 
-**Web** — dark industrial design system defined as CSS tokens in
-`apps/web/src/app/globals.css` (deep navy surfaces, blue primary, cyan accent, Geist / Geist Mono).
-shadcn/ui components consume the tokens. The 3D twin (`components/twin/`) is a client-only R3F
-canvas loaded with `next/dynamic({ ssr: false })`.
+- `/` overview: platform status, 3D pump-skid preview (geometry only), roadmap.
+- `/monitoring`: six KPI cards (from `/dashboard/overview`, refetched at most every 2 s while
+  events arrive), machine table with type/state filters, and six live single-metric charts for
+  the selected machine with warning/alarm limit lines (10-minute history, then WebSocket points).
+- `/simulator`: start/stop, interval and speed, per-machine enable, scenario injection with
+  intensity, reset — every action confirmed by the simulator.
 
-**Mobile** — field companion (alerts, asset health). Palette mirrored in
-`apps/mobile/src/constants/theme.ts`.
+Charts follow the dataviz rules: one metric per chart (no dual axes), validated series colour
+on the dark surface, a fixed status palette reserved for states and limit lines (always with an
+icon or label), crosshair tooltips, gaps shown for missing data.
 
-Both clients talk only to the API; the API base URL is a public build-time variable
-(`NEXT_PUBLIC_API_URL`, `EXPO_PUBLIC_API_URL`) and never carries secrets.
+**Mobile** — field companion; currently shows live platform health.
 
-## 7. ML approach (Planned)
+## 8. ML approach (Planned)
 
-1. **Anomaly detection** — Isolation Forest on engineered features (baseline, explainable);
-   LSTM autoencoder on raw multivariate windows (reconstruction error as score).
-2. **Predictive maintenance** — XGBoost regressor for RUL on rolling-window features; SHAP
-   values stored per prediction and shown in the UI.
-3. **Self-learning loop** — operator confirms/rejects anomalies → labels feed scheduled
-   retraining → new model version is evaluated against the previous one before promotion.
+1. **Anomaly detection** — Isolation Forest on engineered features; LSTM autoencoder on raw
+   multivariate windows. `machine_readings.sim_scenario` provides labelled faults for evaluation.
+2. **Predictive maintenance** — XGBoost RUL regressor on rolling-window features; SHAP values
+   stored per prediction.
+3. **Self-learning loop** — operator verdicts feed scheduled retraining; new model versions are
+   evaluated against the previous one before promotion.
 
-## 8. Security
+## 9. Security
 
-- No secrets in code or compose files; `.env` is git-ignored, `.env.example` holds placeholders.
-- API container runs as a non-root user.
-- CORS origins are an explicit allow-list from configuration.
-- Mosquitto allows anonymous access **for local development only** — must be locked down
-  (password file, ACLs, TLS) before any shared deployment.
-- **Not yet built: authentication/authorisation** (planned: JWT with role-based access for
-  operator / engineer / admin). Since milestone 1 the API has *write* endpoints with no auth —
-  anyone who can reach it can create, change or delete configuration. Keep it on localhost
-  until milestone 6.
+- No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
+- CORS origins are an explicit allow-list.
+- **No authentication yet (M6):** REST write endpoints, simulator control and the WebSocket
+  stream are open to anyone who can reach the API; Mosquitto accepts anonymous clients. Local
+  development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
+  file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
 
-## 9. Roadmap
+## 10. Roadmap
 
 | Milestone | Scope |
 |---|---|
-| 0 — Foundation | ✅ Monorepo, three apps booting, compose, CI, docs |
-| 1 — Domain + storage | ✅ Site/asset/sensor models, migration 0001, Timescale hypertable, CRUD + readings API, seed |
-| 2 — Telemetry | MQTT simulator, ingestion worker, WebSocket live stream, web charts |
+| 0 — Foundation | ✅ Monorepo, apps booting, compose, CI, docs |
+| 1 — Domain + storage | ✅ Site/asset/sensor models, migration 0001, CRUD + readings API |
+| 2 — Telemetry | ✅ Simulator, MQTT ingestion, machine states, WebSocket stream, live dashboard, simulator control |
 | 3 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI |
 | 4 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
-| 5 — Twin binding | Sensor values drive 3D model state (colour, vibration, alerts) |
-| 6 — Auth + mobile alerts | JWT/RBAC, push notifications |
+| 5 — Twin binding | Telemetry drives the 3D model (colour, vibration, alerts) |
+| 6 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
 | 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |

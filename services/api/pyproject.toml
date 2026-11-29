@@ -18,6 +18,8 @@ dependencies = [
     "alembic>=1.14",
     "redis>=5.2",
     "tzdata>=2024.2",  # IANA zones for timezone validation in slim containers
+    # Shared MQTT service + message schemas (libs/python/industrialtwin-common).
+    "industrialtwin-common",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +29,7 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
+    "amqtt>=0.11",  # in-process MQTT broker for integration tests
 ]
 
 [tool.setuptools.packages.find]
@@ -44,6 +47,10 @@ ignore = ["S101"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["amqtt.*"]  # ships without type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

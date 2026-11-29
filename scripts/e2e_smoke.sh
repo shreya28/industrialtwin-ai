@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# End-to-end smoke test of the full Docker Compose stack.
+#
+#   simulator --MQTT--> Mosquitto --> API --> TimescaleDB
+#                                      └--> dashboard API / web
+#
+# Requires: docker (compose v2), curl, python3. Uses a throwaway .env if none exists.
+# Usage: scripts/e2e_smoke.sh            (leaves the stack running)
+#        KEEP_STACK=0 scripts/e2e_smoke.sh  (tears it down afterwards, with volumes)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+API=${API:-http://localhost:8000}
+WEB=${WEB:-http://localhost:3000}
+
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+step() { printf '\n==> %s\n' "$*"; }
+fail() { printf '\nFAIL: %s\n' "$*" >&2; docker compose ps >&2; docker compose logs --tail 80 >&2; exit 1; }
+
+# Poll until a Python expression over the JSON at $1 is true, for up to $3 seconds.
+wait_for() {
+  local url=$1 expr=$2 timeout=$3 start=$SECONDS
+  until curl -fsS "$url" 2>/dev/null | json "$expr" 2>/dev/null | grep -qx True; do
+    (( SECONDS - start > timeout )) && fail "timed out waiting for: $expr  ($url)"
+    sleep 2
+  done
+}
+
+if [[ ! -f .env ]]; then
+  step "Creating throwaway .env with a random database password"
+  sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_hex(16))')/" \
+    .env.example > .env
+fi
+
+step "Starting the stack (build + wait for health checks)"
+docker compose up -d --build --wait --wait-timeout 300 || fail "stack did not become healthy"
+
+step "API health: postgres, redis and mqtt all ok"
+wait_for "$API/api/v1/health" "all(x['status']=='ok' for x in d['dependencies'])" 60
+
+step "Fleet registered: 10 machines"
+wait_for "$API/api/v1/machines" "d['total']==10" 30
+
+step "Telemetry flowing: MQTT -> API -> database (all 10 machines reporting)"
+wait_for "$API/api/v1/dashboard/overview" \
+  "d['operational_machines']==10 and d['ingest']['stored']>=30 and d['ingest']['mqtt_connected']" 90
+curl -fsS "$API/api/v1/dashboard/overview" | json "d['ingest']"
+
+step "Readings stored for PMP-101"
+PMP=$(curl -fsS "$API/api/v1/machines?limit=100" | json "next(m['id'] for m in d['items'] if m['machine_id']=='PMP-101')")
+curl -fsS "$API/api/v1/machines/$PMP/readings" | json "d['count']" | python3 -c "import sys; n=int(sys.stdin.read()); assert n>0, n; print(n, 'readings')"
+
+step "Simulator control: inject a sudden pressure drop on PMP-101"
+curl -fsS -X POST "$API/api/v1/simulator/machines/PMP-101/scenario" \
+  -H 'content-type: application/json' -d '{"scenario":"pressure_drop"}' >/dev/null \
+  || fail "scenario command was not acknowledged"
+wait_for "$API/api/v1/machines/$PMP" "d['state'] in ('warning','critical')" 60
+curl -fsS "$API/api/v1/machines/$PMP" | json "(d['state'], d['reasons'][:1])"
+
+step "Reset PMP-101 and confirm it recovers"
+curl -fsS -X POST "$API/api/v1/simulator/machines/PMP-101/reset" >/dev/null || fail "reset failed"
+wait_for "$API/api/v1/machines/$PMP" "d['state'] in ('normal','degraded')" 60
+
+step "API restart loses no readings (persistent MQTT session; broker queues QoS 1)"
+docker compose restart api >/dev/null
+wait_for "$API/api/v1/health" "all(x['status']=='ok' for x in d['dependencies'])" 90
+sleep 5
+MTR=$(curl -fsS "$API/api/v1/machines?limit=100" | json "next(m['id'] for m in d['items'] if m['machine_id']=='MTR-201')")
+curl -fsS "$API/api/v1/machines/$MTR/readings" | python3 -c "
+import json, sys
+from datetime import datetime
+r = json.load(sys.stdin)['readings'][-120:]
+t = [datetime.fromisoformat(p['time']) for p in r]
+gap = max((b - a).total_seconds() for a, b in zip(t, t[1:]))
+print(f'{len(t)} readings, largest gap {gap:.1f}s')
+assert gap < 3, f'readings were lost across the API restart (gap {gap:.1f}s)'
+" || fail "telemetry gap across API restart"
+
+step "Web dashboard serves"
+curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
+
+printf '\nE2E SMOKE TEST PASSED\n'
+if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

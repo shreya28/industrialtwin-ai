@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "industrialtwin-simulator"
+version = "0.1.0"
+description = "IndustrialTwin AI — simulated industrial machines publishing MQTT telemetry"
+requires-python = ">=3.12"
+dependencies = [
+    "industrialtwin-common",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13"]
+
+[project.scripts]
+industrialtwin-sim = "industrialtwin_sim.app:main"
+
+[tool.setuptools.packages.find]
+include = ["industrialtwin_sim*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "ASYNC", "S", "RUF"]
+ignore = ["S101", "S311"]  # S311: the simulator's randomness is not security-sensitive
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

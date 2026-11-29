@@ -6,7 +6,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from redis.asyncio import Redis
 from sqlalchemy import text
 
@@ -14,6 +14,7 @@ from app import __version__
 from app.core.config import Settings, get_settings
 from app.db.session import get_engine
 from app.schemas.health import DependencyStatus, HealthResponse
+from app.telemetry.runtime import TelemetryRuntime
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -52,18 +53,31 @@ def _make_redis_check(url: str) -> Callable[[], Awaitable[None]]:
     return check
 
 
+def _mqtt_status(request: Request) -> DependencyStatus:
+    """MQTT is a long-lived connection, so report its live state instead of probing."""
+    runtime: TelemetryRuntime = request.app.state.telemetry
+    if runtime.mqtt is None:
+        return DependencyStatus(name="mqtt", status="disabled", detail="MQTT_ENABLED=false")
+    if runtime.mqtt.connected:
+        return DependencyStatus(name="mqtt", status="ok")
+    return DependencyStatus(name="mqtt", status="unavailable", detail="not connected to broker")
+
+
 @router.get("/health", response_model=HealthResponse)
-async def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
+async def health(
+    request: Request, settings: Annotated[Settings, Depends(get_settings)]
+) -> HealthResponse:
     timeout = settings.dependency_timeout_seconds
-    deps = await asyncio.gather(
+    probed = await asyncio.gather(
         _probe("postgres", _check_postgres, timeout),
         _probe("redis", _make_redis_check(str(settings.redis_url)), timeout),
     )
-    overall = "ok" if all(d.status == "ok" for d in deps) else "degraded"
+    deps = [*probed, _mqtt_status(request)]
+    overall = "degraded" if any(d.status == "unavailable" for d in deps) else "ok"
     return HealthResponse(
         status=overall,
         service=settings.app_name,
         version=__version__,
         environment=settings.environment,
-        dependencies=list(deps),
+        dependencies=deps,
     )

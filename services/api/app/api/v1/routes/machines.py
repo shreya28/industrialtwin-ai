@@ -1,0 +1,135 @@
+"""Machines: assets viewed through their live telemetry and operational state."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy import Interval, func, literal, literal_column, select
+
+from app.api.deps import PaginationDep, SessionDep
+from app.models import AssetType, MachineReading, MachineState
+from app.schemas.common import Page
+from app.schemas.telemetry import MachineDetail, MachineReadingSeries, MachineSummary, ReadingPoint
+from app.telemetry.queries import detail, machine_rows, summary
+
+router = APIRouter(prefix="/machines", tags=["machines"])
+
+MAX_WINDOW = timedelta(days=7)
+DEFAULT_WINDOW = timedelta(minutes=15)
+METRIC_COLUMNS = (
+    "temperature_c",
+    "vibration_mm_s",
+    "pressure_bar",
+    "current_a",
+    "power_kw",
+    "rpm",
+    "utilization_pct",
+)
+
+
+@router.get("", response_model=Page[MachineSummary])
+async def list_machines(
+    session: SessionDep,
+    page: PaginationDep,
+    factory_id: Annotated[str | None, Query(max_length=32)] = None,
+    machine_type: AssetType | None = None,
+    state: MachineState | None = None,
+) -> Page[MachineSummary]:
+    """Machines with their current state and latest reading. A machine that has never
+    reported is OFFLINE."""
+    rows = await machine_rows(session, factory_id=factory_id, machine_type=machine_type)
+    if state is not None:
+        rows = [r for r in rows if r.effective_state is state]
+    window = rows[page.offset : page.offset + page.limit]
+    return Page(
+        items=[summary(r) for r in window],
+        total=len(rows),
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.get("/{machine_id}", response_model=MachineDetail)
+async def get_machine(machine_id: uuid.UUID, session: SessionDep) -> MachineDetail:
+    rows = await machine_rows(session, asset_id=machine_id, with_sensors=True)
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
+    return detail(rows[0])
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+@router.get("/{machine_id}/readings", response_model=MachineReadingSeries)
+async def get_machine_readings(
+    machine_id: uuid.UUID,
+    session: SessionDep,
+    start: Annotated[datetime | None, Query(description="Inclusive. Default end - 15 min")] = None,
+    end: Annotated[datetime | None, Query(description="Exclusive. Default now")] = None,
+    bucket_s: Annotated[
+        int | None,
+        Query(ge=1, le=86_400, description="Average into buckets of this many seconds"),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=5_000)] = 2_000,
+) -> MachineReadingSeries:
+    """Historical readings, oldest first. Use ``bucket_s`` for long windows (charts)."""
+    rows = await machine_rows(session, asset_id=machine_id)
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
+    tag = rows[0].asset.tag
+
+    end = _aware(end) if end else datetime.now(UTC)
+    start = _aware(start) if start else end - DEFAULT_WINDOW
+    if start >= end:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "start must be before end")
+    if end - start > MAX_WINDOW:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "time window cannot exceed 7 days"
+        )
+
+    in_window = (
+        MachineReading.asset_id == machine_id,
+        MachineReading.time >= start,
+        MachineReading.time < end,
+    )
+    points: list[ReadingPoint]
+    if bucket_s is None:
+        raw = await session.scalars(
+            select(MachineReading).where(*in_window).order_by(MachineReading.time).limit(limit + 1)
+        )
+        records = list(raw)
+        points = [ReadingPoint.model_validate(r) for r in records[:limit]]
+        truncated = len(records) > limit
+    else:
+        # date_bin is core PostgreSQL (14+), so this works with or without TimescaleDB.
+        bucket = func.date_bin(
+            literal(timedelta(seconds=bucket_s), Interval()),
+            MachineReading.time,
+            literal_column("TIMESTAMPTZ '2000-01-01'"),
+        ).label("bucket")
+        stmt = (
+            select(bucket, *(func.avg(getattr(MachineReading, c)).label(c) for c in METRIC_COLUMNS))
+            .where(*in_window)
+            .group_by(bucket)
+            .order_by(bucket)
+            .limit(limit + 1)
+        )
+        buckets = (await session.execute(stmt)).mappings().all()
+        truncated = len(buckets) > limit
+        points = [
+            ReadingPoint(time=b["bucket"], state=None, **{c: b[c] for c in METRIC_COLUMNS})
+            for b in buckets[:limit]
+        ]
+
+    return MachineReadingSeries(
+        id=machine_id,
+        machine_id=tag,
+        start=start,
+        end=end,
+        bucket_s=bucket_s,
+        count=len(points),
+        truncated=truncated,
+        readings=points,
+    )
