@@ -10,7 +10,10 @@
 **/.env.*
 !**/.env.example
 apps
-ml
+# ml/: only the package goes in (the API image serves and trains models), not artefacts.
+ml/artifacts
+ml/data
+ml/notebooks
 docs
 .git
 .github

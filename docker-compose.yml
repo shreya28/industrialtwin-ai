@@ -2,6 +2,10 @@
 # Usage: cp .env.example .env  (set real passwords)  &&  docker compose up -d --build
 # Starts: TimescaleDB, Redis, Mosquitto, API (after migrations + fleet registration),
 # the machine simulator and the web dashboard (http://localhost:3000).
+# Predictive maintenance (profile "ml"): generate run-to-failure history, then train:
+#   docker compose --profile ml run --rm historian
+#   docker compose --profile ml run --rm trainer
+# The API picks up the new model automatically (shared "models" volume).
 # All credentials come from .env; none are hardcoded here.
 
 name: industrialtwin
@@ -83,6 +87,8 @@ services:
       dockerfile: services/api/Dockerfile
     restart: unless-stopped
     environment: *api-env
+    volumes:
+      - models:/models:ro
     ports:
       - "${API_PORT:-8000}:8000"
     healthcheck:
@@ -118,6 +124,41 @@ services:
       api:
         condition: service_healthy
 
+  # One-shot (profile "ml"): replay simulated machine lives that run to failure through
+  # MQTT, so the API stores labelled history. Synthetic data; see ml/README.md.
+  historian:
+    profiles: ["ml"]
+    build:
+      context: .
+      dockerfile: services/simulator/Dockerfile
+    environment:
+      SIM_MQTT_HOST: mqtt
+      SIM_MQTT_PORT: 1883
+      SIM_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    command: ["python", "-m", "industrialtwin_sim.historian", "--lives", "${HISTORIAN_LIVES:-6}", "--seed", "42"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot (profile "ml"): train and evaluate the models from stored history.
+  trainer:
+    profiles: ["ml"]
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    volumes:
+      - models:/models
+    command: >-
+      sh -c 'python -m industrialtwin_ml.train --database-url "$$DATABASE_URL" --out /models
+             --seed 42'
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   web:
     build:
       context: ./apps/web
@@ -132,6 +173,7 @@ services:
         condition: service_healthy
 
 volumes:
+  models:
   db-data:
   redis-data:
   mqtt-data:

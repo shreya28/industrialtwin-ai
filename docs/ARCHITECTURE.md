@@ -203,7 +203,8 @@ hardware).
 sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sensor_id, time)
                   │
                   ├──< machine_readings  PK (asset_id, time)   wide: 7 metrics + state
-                  └──1 machine_states    PK asset_id           current state + reasons
+                  ├──1 machine_states    PK asset_id           current state + reasons
+                  └──< machine_predictions  (asset_id, created_at)  model outputs over time
 ```
 
 | Table | Kind | Status | Notes |
@@ -214,7 +215,8 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `machine_states` | relational | **Built** (M2) | upserted per batch; `reasons` JSONB |
 | `readings_1m` | continuous aggregate | Planned | bucketed queries use `date_bin` for now |
 | retention policy | — | Planned | decide once data volumes are known |
-| `anomalies`, `model_versions` | relational | Planned (M4) | |
+| `machine_predictions` | relational | **Built** (M4) | one row per machine per prediction run: degradation, failure-risk score + level, RUL, confidence, forecasts (JSONB), `model_version`; cascades with the asset |
+| `anomalies`, `model_versions` | relational | Planned (M5) | model versions live in the bundle directory (`MODEL_DIR/<version>/`) for now |
 | `maintenance_events` | relational | Planned (M5) | |
 
 **Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
@@ -290,14 +292,36 @@ allocations. Verified at 60 fps in the browser pane with live updates arriving.
 `components/twin/models.tsx` (`MODEL_BY_TYPE`, including its spin axis) → `MODEL_HEIGHT` and a
 zone in `ZONES` (`lib/twin.ts`).
 
-## 9. ML approach (Planned)
+## 9. Predictive maintenance (milestone 4)
 
-1. **Anomaly detection** — Isolation Forest on engineered features; LSTM autoencoder on raw
-   multivariate windows. `machine_readings.sim_scenario` provides labelled faults for evaluation.
-2. **Predictive maintenance** — XGBoost RUL regressor on rolling-window features; SHAP values
-   stored per prediction.
-3. **Self-learning loop** — operator verdicts feed scheduled retraining; new model versions are
-   evaluated against the previous one before promotion.
+Full methodology, results and limitations: [ml/README.md](../ml/README.md).
+
+```
+historian (simulator) ─MQTT─▶ API ingest ─▶ machine_readings ─▶ industrialtwin_ml.train
+                                                    │                 │ bundle + metrics + model card
+                                                    ▼                 ▼
+                       PredictionService (every 60 s, worker thread) ◀── MODEL_DIR/LATEST
+                                │
+                    machine_predictions (history) ─▶ REST /predictions, /models/current
+                                └──────────────────▶ WebSocket {"type": "predictions"}
+```
+
+- **Data:** the simulator's historian replays machine lives through MQTT, so training uses
+  the same stored readings the live system writes. A life runs until failure (health ≤ 0.35)
+  or until it is censored. Simulator ground truth is used **only** for labels.
+- **Package:** `ml/industrialtwin_ml` is a separate package. It holds feature engineering,
+  labels, the life-based temporal split, training/selection/evaluation and the `Predictor`.
+  The API depends on it, and the same image runs the trainer (compose profile `ml`).
+- **Tasks:** temperature and vibration forecasts (15/30/60 min), degradation, failure within
+  24 h (a risk score with "elevated" and "high" thresholds), and RUL. Each task compares
+  Random Forest, XGBoost and Gradient Boosting with baselines; selection never sees the test
+  lives.
+- **Serving:** the bundle is reloaded when `LATEST` changes. Inference runs in a thread pool;
+  results are stored in `machine_predictions` (migration 0003) and broadcast in the same
+  shape as the REST response.
+- **No model is not an error:** endpoints return 503, and the UI says that no model is loaded.
+- **Not built yet:** anomaly detection, SHAP explanations, and a self-learning loop
+  (operator feedback → retraining → champion/challenger promotion) are planned (milestone 5+).
 
 ## 10. Security
 
@@ -316,7 +340,7 @@ zone in `ZONES` (`lib/twin.ts`).
 | 1 — Domain + storage | ✅ Site/asset/sensor models, migration 0001, CRUD + readings API |
 | 2 — Telemetry | ✅ Simulator, MQTT ingestion, machine states, WebSocket stream, live dashboard, simulator control |
 | 3 — 3D digital twin | ✅ Factory floor, 10 machine models, live state/speed/temperature/vibration, view modes, machine pages |
-| 4 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI (and in the twin) |
-| 5 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
+| 4 — Predictive maintenance | ✅ Historian, feature pipeline, forecasts/degradation/failure risk/RUL (RF/XGBoost/GB vs baselines), prediction API, AI Insights + twin integration (synthetic data) |
+| 5 — Anomaly detection | Isolation Forest + LSTM AE, anomaly API/UI (and in the twin), SHAP explanations |
 | 6 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
 | 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |

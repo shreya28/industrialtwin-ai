@@ -4,9 +4,11 @@ import { ArrowUpRight, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { RiskBadge } from "@/components/predictions/risk-badge";
 import { StateBadge } from "@/components/telemetry/state-badge";
 import { Sparkline } from "@/components/twin/sparkline";
-import { api, type MachineEvent, type MachineSummary, METRIC_KEYS } from "@/lib/api";
+import { api, type MachineEvent, type MachineSummary, METRIC_KEYS, type Prediction } from "@/lib/api";
+import { formatRul } from "@/lib/predictions";
 import { STATE_LABEL } from "@/lib/status";
 import { formatMetric, fromReading, METRIC_META, mergeSeries, type SeriesPoint } from "@/lib/telemetry";
 
@@ -28,14 +30,38 @@ function describeEvent(e: MachineEvent): string {
   return `${e.from_state ? STATE_LABEL[e.from_state] : "?"} → ${e.to_state ? STATE_LABEL[e.to_state] : "?"}`;
 }
 
+function HealthBar({
+  label,
+  value,
+  className,
+}: {
+  label: string;
+  value: number | null;
+  className: string;
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between">
+        <p className="text-[11px] text-muted-foreground">{label}</p>
+        <span className="font-mono text-xs">{value === null ? "n/a" : `${Math.round(value * 100)} %`}</span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary" aria-hidden>
+        <div className={`h-full rounded-full ${className}`} style={{ width: `${(value ?? 0) * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
 /** Details of the selected machine: live values, trends, recent events, link to its page. */
 export function MachinePanel({
   machine,
   livePoints,
+  prediction,
   onClose,
 }: {
   machine: MachineSummary;
   livePoints: SeriesPoint[];
+  prediction?: Prediction;
   onClose: () => void;
 }) {
   const [history, setHistory] = useState<{ id: string; points: SeriesPoint[] } | null>(null);
@@ -111,18 +137,48 @@ export function MachinePanel({
         </div>
       </dl>
 
-      <div>
-        <div className="flex items-baseline justify-between">
-          <p className="text-[11px] text-muted-foreground">Health (simulator ground truth)</p>
-          <span className="font-mono text-xs">{health === null ? "n/a" : `${Math.round(health * 100)} %`}</span>
+      <section aria-label="AI prediction" className="space-y-2 rounded-md border border-border bg-background/40 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold">AI prediction</h3>
+          {prediction && (
+            <RiskBadge level={prediction.failure_risk_level} score={prediction.failure_risk} />
+          )}
         </div>
-        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary" aria-hidden>
-          <div className="h-full rounded-full bg-primary" style={{ width: `${(health ?? 0) * 100}%` }} />
-        </div>
-        <p className="mt-1 text-[10px] text-muted-foreground">
-          Known only to the simulator; real machines will need an estimated health (later milestone).
+        {prediction ? (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">Remaining life</dt>
+            <dd className="text-right font-mono">{formatRul(prediction)}</dd>
+            <dt className="text-muted-foreground">Temp. in 60 min</dt>
+            <dd className="text-right font-mono">
+              {prediction.temperature_forecast.at(-1)?.value.toFixed(1) ?? "—"} °C
+            </dd>
+            <dt className="text-muted-foreground">Vib. in 60 min</dt>
+            <dd className="text-right font-mono">
+              {prediction.vibration_forecast.at(-1)?.value.toFixed(2) ?? "—"} mm/s
+            </dd>
+            <dt className="text-muted-foreground">Confidence</dt>
+            <dd className="text-right">{prediction.confidence}</dd>
+          </dl>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            No prediction yet (needs a trained model and 30 min of readings).
+          </p>
+        )}
+        {/* Model estimate vs the simulator's hidden ground truth (never used as a feature). */}
+        <HealthBar
+          label="Health (model estimate)"
+          value={prediction ? 1 - prediction.degradation : null}
+          className="bg-accent"
+        />
+        <HealthBar label="Health (simulator ground truth)" value={health} className="bg-primary" />
+        <p className="text-[10px] text-muted-foreground">
+          Ground truth exists only in simulation; on real machines only the estimate would be
+          available.{" "}
+          <Link href="/insights" className="text-accent hover:underline">
+            AI Insights
+          </Link>
         </p>
-      </div>
+      </section>
 
       <div className="grid grid-cols-2 gap-2">
         {SPARK_METRICS.map((k) => (

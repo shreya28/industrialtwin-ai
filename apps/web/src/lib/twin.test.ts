@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Limit, MachineSummary, Metrics } from "@/lib/api";
+import { RISK_COLOR } from "@/lib/predictions";
 import { STATE_COLOR } from "@/lib/status";
 import {
   layoutMachines,
@@ -180,5 +181,15 @@ describe("homeView", () => {
     const narrow = homeView(0.6).position;
     const dist = (p: number[]) => Math.hypot(p[0], p[1] - 0, p[2] - 0.5);
     expect(dist(narrow)).toBeGreaterThan(dist([...HOME_VIEW.position]) * 2);
+  });
+});
+
+describe("machineTint in failure-risk mode", () => {
+  it("colours by predicted risk; no prediction or offline shows no colour", () => {
+    const limits = {};
+    expect(machineTint("risk", machine(), limits, "high")).toBe(RISK_COLOR.high);
+    expect(machineTint("risk", machine(), limits, "low")).toBe(RISK_COLOR.low);
+    expect(machineTint("risk", machine(), limits)).toBe(NO_DATA_BODY);
+    expect(machineTint("risk", machine({ state: "offline" }), limits, "high")).toBe(NO_DATA_BODY);
   });
 });

@@ -7,7 +7,7 @@ import { Color, type Group, type Mesh } from "three";
 import { ease, type LookTarget, MachineLook } from "@/components/twin/machine-look";
 
 import { MODEL_BY_TYPE } from "@/components/twin/models";
-import type { Limit, MachineSummary, MachineType } from "@/lib/api";
+import type { Limit, MachineSummary, MachineType, RiskLevel } from "@/lib/api";
 import { STATE_COLOR } from "@/lib/status";
 import {
   limitRatio,
@@ -21,6 +21,7 @@ import {
 type Props = {
   machine: MachineSummary;
   limits: Partial<Record<string, Limit>> | undefined;
+  risk?: RiskLevel;
   placement: Placement;
   mode: ViewMode;
   selected: boolean;
@@ -31,7 +32,7 @@ type Props = {
  * One machine in the twin. Live data only changes *targets*; useFrame eases the scene
  * towards them, so updates are smooth and nothing is re-created when readings arrive.
  */
-function TwinMachineImpl({ machine, limits, placement, mode, selected, onSelect }: Props) {
+function TwinMachineImpl({ machine, limits, risk, placement, mode, selected, onSelect }: Props) {
   const spec = MODEL_BY_TYPE[machine.machine_type as MachineType] ?? MODEL_BY_TYPE.generic;
   const [hovered, setHovered] = useState(false);
 
@@ -52,13 +53,13 @@ function TwinMachineImpl({ machine, limits, placement, mode, selected, onSelect 
   });
   useEffect(() => {
     const t = target.current;
-    t.tint.set(machineTint(mode, machine, limits));
+    t.tint.set(machineTint(mode, machine, limits, risk));
     t.state.set(STATE_COLOR[machine.state]);
     t.offline = offline;
     t.pulse = machine.state === "critical";
     t.spin = offline ? 0 : spinRate(machine.latest?.metrics.rpm);
     t.shake = offline ? 0 : shakeAmplitude(vibrationRatio);
-  }, [mode, machine, limits, offline, vibrationRatio]);
+  }, [mode, machine, limits, risk, offline, vibrationRatio]);
 
   const rotor = useRef<Group>(null);
   const body = useRef<Group>(null);

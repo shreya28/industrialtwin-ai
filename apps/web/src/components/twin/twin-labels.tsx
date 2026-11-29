@@ -1,9 +1,11 @@
 "use client";
 
+import { AlertTriangle } from "lucide-react";
 import type { RefObject } from "react";
 
 import { machineLabelKey, zoneLabelKey } from "@/components/twin/label-anchors";
-import type { Limit, MachineSummary } from "@/lib/api";
+import type { Limit, MachineSummary, RiskLevel } from "@/lib/api";
+import { RISK_COLOR, RISK_LABEL } from "@/lib/predictions";
 import { STATE_COLOR } from "@/lib/status";
 import { machineTint, type ViewMode, ZONES } from "@/lib/twin";
 import { cn } from "@/lib/utils";
@@ -15,6 +17,7 @@ import { cn } from "@/lib/utils";
 export function TwinLabels({
   machines,
   limits,
+  risks,
   mode,
   selectedId,
   onSelect,
@@ -22,6 +25,7 @@ export function TwinLabels({
 }: {
   machines: MachineSummary[];
   limits: Record<string, Partial<Record<string, Limit>>>;
+  risks: Record<string, RiskLevel>;
   mode: ViewMode;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -61,7 +65,8 @@ export function TwinLabels({
             data-machine-id={m.machine_id}
             data-backend-id={m.id}
             data-state={m.state}
-            data-tint={machineTint(mode, m, limits[m.id])}
+            data-tint={machineTint(mode, m, limits[m.id], risks[m.id])}
+            data-risk={risks[m.id] ?? "none"}
             aria-pressed={selected}
             className={cn(
               base,
@@ -84,8 +89,16 @@ export function TwinLabels({
             <span aria-hidden className="hidden @max-xl:inline">
               {m.machine_id.split("-").pop()}
             </span>
+            {(risks[m.id] === "elevated" || risks[m.id] === "high") && (
+              <AlertTriangle
+                aria-hidden
+                className="size-3 @max-xl:size-2"
+                style={{ color: RISK_COLOR[risks[m.id]] }}
+              />
+            )}
             <span className="sr-only">
               {m.machine_id}, {m.state}
+              {risks[m.id] ? `, ${RISK_LABEL[risks[m.id]].toLowerCase()}` : ""}
             </span>
           </button>
         );

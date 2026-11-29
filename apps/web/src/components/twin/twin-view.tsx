@@ -7,11 +7,13 @@ import { Component, type ReactNode, useCallback, useMemo, useRef, useState, useS
 
 import { Button } from "@/components/ui/button";
 import { ConnectionPill } from "@/components/telemetry/connection-pill";
+import { RiskBadge } from "@/components/predictions/risk-badge";
 import { StateBadge } from "@/components/telemetry/state-badge";
 import { MachinePanel } from "@/components/twin/machine-panel";
 import { TwinLabels } from "@/components/twin/twin-labels";
 import { TwinLegend } from "@/components/twin/twin-legend";
 import { STATE_ORDER } from "@/lib/telemetry";
+import type { RiskLevel } from "@/lib/api";
 import { homeView, VIEW_MODES, type ViewMode } from "@/lib/twin";
 import { useFleet } from "@/lib/use-fleet";
 import { cn } from "@/lib/utils";
@@ -79,6 +81,13 @@ export function TwinView() {
   const webgl = useSyncExternalStore(noSubscribe, detectWebGL, () => null);
 
   const selected = fleet.machines.find((m) => m.id === selectedId) ?? null;
+  const risks = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.values(fleet.predictions).map((p) => [p.machine_id, p.failure_risk_level]),
+      ) as Record<string, RiskLevel>,
+    [fleet.predictions],
+  );
   const sortedMachines = useMemo(
     () =>
       [...fleet.machines].sort(
@@ -169,6 +178,7 @@ export function TwinView() {
                 <FactoryScene
                   machines={fleet.machines}
                   limits={fleet.limits}
+                  risks={risks}
                   mode={mode}
                   selectedId={selectedId}
                   onSelect={setSelectedId}
@@ -178,6 +188,7 @@ export function TwinView() {
                 <TwinLabels
                   machines={fleet.machines}
                   limits={fleet.limits}
+                  risks={risks}
                   mode={mode}
                   selectedId={selectedId}
                   onSelect={setSelectedId}
@@ -197,6 +208,7 @@ export function TwinView() {
               key={selected.id}
               machine={selected}
               livePoints={livePoints}
+              prediction={fleet.predictions[selected.id]}
               onClose={() => setSelectedId(null)}
             />
           ) : (
@@ -209,6 +221,7 @@ export function TwinView() {
           <TwinLegend
             mode={mode}
             machines={fleet.machines}
+            risks={risks}
             selected={selected}
             selectedLimits={selected ? fleet.limits[selected.id] : undefined}
           />
@@ -231,6 +244,9 @@ export function TwinView() {
                     <Crosshair className={cn("size-3.5", m.id === selectedId ? "text-accent" : "text-muted-foreground")} aria-hidden />
                     <span className="w-16 font-mono">{m.machine_id}</span>
                     <span className="flex-1 truncate text-muted-foreground">{m.name}</span>
+                    {(risks[m.id] === "elevated" || risks[m.id] === "high") && (
+                      <RiskBadge level={risks[m.id]} className="px-1.5" />
+                    )}
                     <StateBadge state={m.state} className="px-1.5" />
                   </button>
                 </li>

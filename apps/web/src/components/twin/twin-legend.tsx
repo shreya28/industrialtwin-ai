@@ -1,5 +1,6 @@
 import { STATE_ICON } from "@/components/telemetry/state-badge";
-import { MACHINE_STATES, type MachineState, type MachineSummary } from "@/lib/api";
+import { MACHINE_STATES, type MachineState, type MachineSummary, type RiskLevel } from "@/lib/api";
+import { RISK_COLOR } from "@/lib/predictions";
 import { STATE_COLOR, STATE_LABEL } from "@/lib/status";
 import { METRIC_META } from "@/lib/telemetry";
 import {
@@ -34,6 +35,40 @@ function StateLegend({ counts }: { counts: Record<MachineState, number> }) {
         );
       })}
     </ul>
+  );
+}
+
+function RiskLegend({
+  machines,
+  risks,
+}: {
+  machines: MachineSummary[];
+  risks: Record<string, RiskLevel>;
+}) {
+  const counts: Record<RiskLevel | "none", number> = { low: 0, elevated: 0, high: 0, none: 0 };
+  for (const m of machines) counts[m.state === "offline" ? "none" : (risks[m.id] ?? "none")] += 1;
+  const rows: { key: RiskLevel | "none"; color: string; label: string; help: string }[] = [
+    { key: "high", color: RISK_COLOR.high, label: "High", help: "above the model's alert threshold" },
+    { key: "elevated", color: RISK_COLOR.elevated, label: "Elevated", help: "early warning (≤ 20% false alarms)" },
+    { key: "low", color: RISK_COLOR.low, label: "Low", help: "no failure expected within 24 h" },
+    { key: "none", color: NO_DATA_BODY, label: "No prediction", help: "offline or < 30 min of data" },
+  ];
+  return (
+    <div>
+      <p className="mb-1.5 text-[11px] text-muted-foreground">
+        Body colour: predicted failure risk within 24 h (models trained on simulated data)
+      </p>
+      <ul className="space-y-1.5">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-2 text-xs">
+            <span className="size-3 shrink-0 rounded-sm" style={{ backgroundColor: r.color }} aria-hidden />
+            <span className="w-24 font-medium">{r.label}</span>
+            <span className="flex-1 truncate text-muted-foreground">{r.help}</span>
+            <span className="font-mono tabular-nums text-muted-foreground">{counts[r.key]}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -91,11 +126,13 @@ function ScaleLegend({
 export function TwinLegend({
   mode,
   machines,
+  risks,
   selected,
   selectedLimits,
 }: {
   mode: ViewMode;
   machines: MachineSummary[];
+  risks: Record<string, RiskLevel>;
   selected: MachineSummary | null;
   selectedLimits: Partial<Record<string, Limit>> | undefined;
 }) {
@@ -111,6 +148,7 @@ export function TwinLegend({
           limit={selectedLimits?.[mode === "temperature" ? "temperature_c" : "vibration_mm_s"]}
         />
       )}
+      {mode === "risk" && <RiskLegend machines={machines} risks={risks} />}
       <div>
         {mode !== "health" && (
           <p className="mb-1.5 text-[11px] text-muted-foreground">
