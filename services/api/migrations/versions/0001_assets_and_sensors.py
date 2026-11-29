@@ -149,8 +149,12 @@ def upgrade() -> None:
 
     if _timescale_available():
         op.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
+        # No default (time DESC) index: every query filters by sensor, which the
+        # (sensor_id, time) primary key already serves. It would also be schema drift
+        # that `alembic check` reports, since the models don't declare it.
         op.execute(
-            "SELECT create_hypertable('sensor_readings', by_range('time', INTERVAL '1 day'))"
+            "SELECT create_hypertable('sensor_readings', by_range('time', INTERVAL '1 day'), "
+            "create_default_indexes => false)"
         )
         op.execute(
             "ALTER TABLE sensor_readings SET ("
