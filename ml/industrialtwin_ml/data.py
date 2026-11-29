@@ -1,0 +1,129 @@
+"""Load machine history from PostgreSQL and shape it into per-life, per-minute frames."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+import pandas as pd
+from sqlalchemy import Engine, text
+
+from industrialtwin_ml.config import LIFE_GAP_MIN, METRICS, RESAMPLE
+
+# Metric -> sensor type carrying its operating limits (mirrors the API's mapping).
+SENSOR_TYPE_BY_METRIC = {
+    "temperature_c": "temperature",
+    "vibration_mm_s": "vibration",
+    "pressure_bar": "pressure",
+    "current_a": "current",
+    "power_kw": "power",
+    "rpm": "speed",
+    "utilization_pct": "utilization",
+}
+
+Limits = dict[str, dict[str, float | None]]
+
+
+@dataclass
+class MachineHistory:
+    asset_id: str
+    factory_id: str
+    machine_id: str
+    machine_type: str
+    limits: Limits
+    readings: pd.DataFrame = field(repr=False)  # raw rows, DatetimeIndex (UTC)
+
+
+_MACHINES_SQL = text(
+    """
+    SELECT a.id::text AS asset_id, s.code AS factory_id, a.tag AS machine_id,
+           a.asset_type AS machine_type
+    FROM assets a JOIN sites s ON s.id = a.site_id
+    WHERE (CAST(:factory AS text) IS NULL OR s.code = CAST(:factory AS text))
+    ORDER BY s.code, a.tag
+    """
+)
+_LIMITS_SQL = text(
+    """
+    SELECT sensor_type, warn_low, alarm_low, warn_high, alarm_high
+    FROM sensors WHERE asset_id = CAST(:asset_id AS uuid) AND is_active
+    ORDER BY tag
+    """
+)
+_READINGS_SQL = text(
+    f"""
+    SELECT time, {", ".join(METRICS)}, sim_health, sim_scenario
+    FROM machine_readings
+    WHERE asset_id = CAST(:asset_id AS uuid)
+      AND (CAST(:since AS timestamptz) IS NULL OR time >= :since)
+      AND (CAST(:until AS timestamptz) IS NULL OR time < :until)
+    ORDER BY time
+    """  # noqa: S608 - only constant column names are interpolated
+)
+
+
+def load_limits(engine: Engine, asset_id: str) -> Limits:
+    limits: Limits = {}
+    metric_by_type = {v: k for k, v in SENSOR_TYPE_BY_METRIC.items()}
+    with engine.connect() as conn:
+        for row in conn.execute(_LIMITS_SQL, {"asset_id": asset_id}).mappings():
+            metric = metric_by_type.get(row["sensor_type"])
+            if metric and metric not in limits:
+                limits[metric] = {
+                    k: (float(row[k]) if row[k] is not None else None)
+                    for k in ("warn_low", "alarm_low", "warn_high", "alarm_high")
+                }
+    return limits
+
+
+def load_readings(
+    engine: Engine,
+    asset_id: str,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> pd.DataFrame:
+    with engine.connect() as conn:
+        frame = pd.read_sql(
+            _READINGS_SQL,
+            conn,
+            params={"asset_id": asset_id, "since": since, "until": until},
+            parse_dates=["time"],
+        )
+    frame["time"] = pd.to_datetime(frame["time"], utc=True)
+    return frame.set_index("time")
+
+
+def load_histories(
+    engine: Engine,
+    factory_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[MachineHistory]:
+    with engine.connect() as conn:
+        machines = list(conn.execute(_MACHINES_SQL, {"factory": factory_id}).mappings())
+    return [
+        MachineHistory(
+            asset_id=m["asset_id"],
+            factory_id=m["factory_id"],
+            machine_id=m["machine_id"],
+            machine_type=m["machine_type"],
+            limits=load_limits(engine, m["asset_id"]),
+            readings=load_readings(engine, m["asset_id"], since, until),
+        )
+        for m in machines
+    ]
+
+
+def split_lives(readings: pd.DataFrame, gap_min: int = LIFE_GAP_MIN) -> list[pd.DataFrame]:
+    """Split raw readings into machine lives at reporting gaps (maintenance)."""
+    if readings.empty:
+        return []
+    gaps = readings.index.to_series().diff() > pd.Timedelta(minutes=gap_min)
+    life_id = gaps.cumsum()
+    return [part for _, part in readings.groupby(life_id, sort=True)]
+
+
+def to_minutely(readings: pd.DataFrame) -> pd.DataFrame:
+    """Mean of each metric per minute (missing minutes stay NaN); ground truth kept as last."""
+    metrics = readings[list(METRICS)].resample(RESAMPLE).mean()
+    if "sim_health" in readings:
+        metrics["sim_health"] = readings["sim_health"].resample(RESAMPLE).last()
+    return metrics

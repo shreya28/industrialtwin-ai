@@ -57,6 +57,15 @@ as the MQTT broker), then with the full Docker Compose stack (TimescaleDB, Mosqu
       action confirmed by the simulator (verified in the browser)
 - [x] Verified locally: API restart → dashboard shows "Reconnecting", then resumes live updates
 
+### Live verification (this machine, Docker stack + branch API)
+- [x] Trained on 200,266 stored readings (71 lives); the API loaded the bundle automatically
+- [x] No fault active: all 10 machines "low" risk; degradation estimates within ±0.02 of ground truth
+- [x] Injected degradation on PMP-101: the risk score rose 0.17 → 0.985 while the rule-based
+  state stayed "normal". But the level stayed "low" (threshold 0.9967), degradation was
+  underestimated (0.09 vs 0.25) and confidence stayed "high". The fault is far faster than
+  the training lives. Recorded as a limitation; not fixed.
+- [x] AI Insights, machine page and twin "Failure risk" view checked in the browser
+
 ### Docker & CI
 - [x] Compose: db, redis, mqtt (health-checked), api-init (migrations + fleet), api, simulator, web
 - [x] `scripts/e2e_smoke.sh` passes locally against the full stack: all services healthy,
@@ -115,8 +124,65 @@ simulator) with a production build of the web app.
 - [x] No console errors in production or development builds; 60 fps with live updates;
       canvas not recreated
 - [ ] Renderer geometry/texture counts were not measured (not reachable from the page)
+- [x] CI for this branch (PR #3, all six checks green)
+
+### Known limitations
+- "Recent events" are rule-based (state changes, reporting gaps); ML anomaly detection is M5.
+- Machine health is simulator ground truth; M4 adds a model estimate next to it.
+
+## Milestone 4 — AI-powered predictive maintenance
+
+**All training and evaluation data is synthetic** (simulated run-to-failure lives). The metrics
+show the pipeline works on that data; they are not evidence of accuracy on real equipment.
+Details: [ml/README.md](../ml/README.md).
+
+### Data
+- [x] Historian replays seeded machine lives (degradation / bearing wear / healthy, failure at
+  health 0.35, maintenance gaps) through the real MQTT → API → PostgreSQL path
+- [x] Training reads `machine_readings` from PostgreSQL. Simulator ground truth is used only for labels.
+- [x] Lives recovered from stored data by reporting gaps (≥ 45 min)
+- [x] DB-backed test of the training loader against the API schema
+
+### Data preparation
+- [x] Per-minute resampling; short gaps (≤ 5 min) bridged, longer gaps stay missing
+- [x] Normalisation by each machine's own operating limits; missing limits stay missing
+- [x] Backward-only rolling features (15 min, 60 min, up to 6 h trend), type one-hots
+- [x] Feature validation (schema, numeric, finite, plausible range)
+- [x] Leakage tests: no look-ahead, no ground truth or state in features, folds never split a life
+- [x] Reproducible: seeded generation and training, deterministic split, data fingerprint in the bundle
+
+### Models and evaluation
+- [x] Random Forest, XGBoost, Gradient Boosting, each in its own pipeline
+- [x] Tasks: temperature and vibration forecasts (15/30/60 min), degradation, failure within 24 h, RUL
+- [x] Temporal split by whole life; selection on validation (regression) or life-grouped CV
+  (failure risk); test lives never used for selection
+- [x] MAE / RMSE / R² and precision / recall / F1 / ROC-AUC / PR-AUC against baselines (mean,
+  ridge, persistence, base rate, logistic)
+- [x] Bundle + `metrics.json` + `MODEL_CARD.md` per training run (synthetic-data statement included)
+
+### API
+- [x] `machine_predictions` table (migration 0003, round-trip tested)
+- [x] Prediction service: periodic, off the event loop, stored and broadcast on the WebSocket
+- [x] `GET /models/current`, `POST /predictions/run`, `GET /predictions/latest`,
+  `GET /machines/{id}/predictions`, `/health`, `/failure-risk`; 503 without a model
+
+### Dashboard
+- [x] AI Insights page: fleet risk table, measured vs forecast charts with 80% band, model
+  performance tables with baselines, synthetic-data notice
+- [x] Machine page: AI predictions section
+- [x] 3D twin: "Failure risk" view mode, risk flags on labels and the machine list, model
+  health estimate next to the ground truth
+
+### Docker & CI
+- [x] API image installs the ML package (with `libgomp1` for XGBoost); verified by building it
+- [x] Compose profile `ml`: `historian` and `trainer` one-shot services; shared `models` volume
+- [x] CI: ML job (lint, types, tests); API job installs `ml/`; e2e runs historian + trainer
 - [ ] CI for this branch — pending (not pushed yet)
 
 ### Known limitations
-- "Recent events" are rule-based (state changes, reporting gaps); ML anomaly detection is M4.
-- Machine health is simulator ground truth; real hardware will need an estimated health.
+- Synthetic data only. Degradation is easy on this simulator (R² ≈ 0.99); expect far less on real machines.
+- Few failing test lives, so failure-risk and RUL metrics have wide, unreported uncertainty.
+- Failure-risk outputs are ranking scores, not calibrated probabilities.
+- RUL is the weakest task; the logistic baseline is competitive on failure risk.
+- Faults much faster than the training lives are detected late, and confidence doesn't flag them.
+- No anomaly detection, explanations (SHAP) or retraining loop yet (M5+).

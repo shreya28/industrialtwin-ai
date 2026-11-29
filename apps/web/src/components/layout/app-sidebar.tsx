@@ -25,9 +25,9 @@ export const NAV: NavItem[] = [
   { label: "Digital Twin", href: "/twin", icon: Boxes, available: true },
   { label: "Monitoring", href: "/monitoring", icon: Activity, available: true },
   { label: "Simulator", href: "/simulator", icon: SlidersHorizontal, available: true },
+  { label: "AI Insights", href: "/insights", icon: BrainCircuit, available: true },
   { label: "Anomalies", href: "/anomalies", icon: Gauge, available: false },
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
-  { label: "Models", href: "/models", icon: BrainCircuit, available: false },
 ];
 
 export function AppSidebar({ activeHref }: { activeHref: string }) {

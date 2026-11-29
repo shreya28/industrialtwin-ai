@@ -15,6 +15,7 @@ from industrialtwin_common.topics import (
 )
 
 from app.core.config import Settings
+from app.ml.service import PredictionService
 from app.telemetry.hub import Hub
 from app.telemetry.ingest import IngestService
 from app.telemetry.registry import MachineRegistry
@@ -54,6 +55,12 @@ class TelemetryRuntime:
                 on_message=self._route,
             )
             self.simulator.mqtt = self.mqtt
+        self.predictions = PredictionService(
+            self.registry,
+            self.hub,
+            model_dir=settings.model_dir,
+            window_min=settings.prediction_window_min,
+        )
         self._tasks: list[asyncio.Task[None]] = []
 
     async def _route(self, topic: str, payload: bytes) -> None:
@@ -78,6 +85,13 @@ class TelemetryRuntime:
             self._tasks.append(asyncio.create_task(self.mqtt.run(), name="mqtt"))
         else:
             logger.info("MQTT ingestion disabled (MQTT_ENABLED=false)")
+        if self.settings.predictions_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self.predictions.run_forever(self.settings.prediction_interval_s),
+                    name="predictions",
+                )
+            )
 
     async def stop(self) -> None:
         for task in self._tasks:

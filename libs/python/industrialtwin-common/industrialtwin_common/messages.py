@@ -70,6 +70,11 @@ class Metrics(_Strict):
 METRIC_FIELDS: tuple[str, ...] = tuple(Metrics.model_fields)
 
 
+# A simulated machine whose health falls to this level has failed (needs maintenance).
+# Shared by the simulator's historian (ends a machine "life" there) and the ML labels.
+FAILURE_HEALTH: Final = 0.35
+
+
 class SimulationTruth(_Strict):
     """Ground truth attached by the simulator (absent for real hardware). Useful as ML labels."""
 

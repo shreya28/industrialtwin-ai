@@ -76,8 +76,30 @@ print(f'{len(t)} readings, largest gap {gap:.1f}s')
 assert gap < 3, f'readings were lost across the API restart (gap {gap:.1f}s)'
 " || fail "telemetry gap across API restart"
 
-step "Web dashboard serves"
+step "Predictive maintenance: before training, no model is loaded and predicting is refused"
+curl -fsS "$API/api/v1/models/current" | json "d['available']" | grep -qx False \
+  || fail "a model is loaded before any training"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/predictions/run")
+[[ "$code" == "503" ]] || fail "POST /predictions/run without a model returned $code, expected 503"
+
+step "Historian: replay simulated run-to-failure lives through MQTT (3 per machine)"
+docker compose --profile ml run --rm historian \
+  python -m industrialtwin_sim.historian --lives 3 --max-life-hours 30 --seed 42 \
+  || fail "historian failed"
+sleep 10 # let the API flush its ingest queue
+
+step "Trainer: train and evaluate Random Forest / XGBoost / Gradient Boosting"
+docker compose --profile ml run --rm trainer || fail "training failed"
+
+step "API loads the trained model (shared volume) and reports its evaluation"
+wait_for "$API/api/v1/models/current" "d['available']" 60 || fail "API did not load the model"
+curl -fsS "$API/api/v1/models/current" | json "sorted(d['metadata']['tasks'])"
+curl -fsS "$API/api/v1/models/current" \
+  | json "{k: v['test']['selected'] for k, v in d['metadata']['tasks'].items()}"
+
+step "Web dashboard serves (monitoring, AI insights)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
+curl -fsS -o /dev/null "$WEB/insights" || fail "web /insights not reachable"
 
 printf '\nE2E SMOKE TEST PASSED\n'
 if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

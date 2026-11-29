@@ -2,9 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, type DashboardOverview, type Limit, type MachineSummary } from "@/lib/api";
-import { type ConnectionState, type LiveEvent, useLiveStream } from "@/lib/live";
-import { applyEvent, mergeSeries, type SeriesPoint, toPoint } from "@/lib/telemetry";
+import {
+  api,
+  type DashboardOverview,
+  type Limit,
+  type MachineSummary,
+  type Prediction,
+} from "@/lib/api";
+import {
+  type ConnectionState,
+  type LiveEvent,
+  useLiveStream,
+} from "@/lib/live";
+import { mergePredictions } from "@/lib/predictions";
+import {
+  applyEvent,
+  mergeSeries,
+  type SeriesPoint,
+  toPoint,
+} from "@/lib/telemetry";
 
 const HISTORY_POINTS = 300; // per machine, ~5 min at 1 Hz
 const OVERVIEW_THROTTLE_MS = 2_000;
@@ -14,6 +30,8 @@ export type FleetState = {
   /** Operating limits per machine id, per metric (from GET /machines/{id}). */
   limits: Record<string, Partial<Record<string, Limit>>>;
   overview: DashboardOverview | null;
+  /** Latest model prediction per machine id (absent until a model has run). */
+  predictions: Record<string, Prediction>;
   connection: ConnectionState;
   loading: boolean;
   error: string | null;
@@ -31,6 +49,9 @@ export function useFleet(): FleetState {
   const [machines, setMachines] = useState<MachineSummary[]>([]);
   const [limits, setLimits] = useState<FleetState["limits"]>({});
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [predictions, setPredictions] = useState<Record<string, Prediction>>(
+    {},
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -45,18 +66,26 @@ export function useFleet(): FleetState {
 
   // Fetch only; state is applied in promise callbacks (never synchronously in an effect).
   const fetchSnapshot = useCallback(async (signal?: AbortSignal) => {
-    const [page, ov] = await Promise.all([api.machines(signal), api.overview(signal)]);
+    const [page, ov, latest] = await Promise.all([
+      api.machines(signal),
+      api.overview(signal),
+      // Predictions are optional: no trained model must not break the live view.
+      api.predictions.latest(signal).catch(() => [] as Prediction[]),
+    ]);
     // Limits change rarely: fetch them once per machine.
     const missing = page.items.filter((m) => !knownLimits.current.has(m.id));
-    const details = await Promise.all(missing.map((m) => api.machine(m.id, signal)));
-    return { page, ov, details };
+    const details = await Promise.all(
+      missing.map((m) => api.machine(m.id, signal)),
+    );
+    return { page, ov, details, latest };
   }, []);
 
   const resync = useCallback(
     (signal?: AbortSignal) =>
       fetchSnapshot(signal).then(
-        ({ page, ov, details }) => {
+        ({ page, ov, details, latest }) => {
           setMachines(page.items);
+          setPredictions((cur) => mergePredictions(cur, latest));
           setOverview(ov);
           setError(null);
           setLoading(false);
@@ -91,12 +120,18 @@ export function useFleet(): FleetState {
   const onEvent = useCallback(
     (event: LiveEvent) => {
       setMachines((cur) => applyEvent(cur, event));
+      if (event.type === "predictions")
+        setPredictions((cur) => mergePredictions(cur, event.items));
       if (event.type === "readings") {
         for (const item of event.items) {
           const cur = historyRef.current.get(item.id) ?? [];
           historyRef.current.set(
             item.id,
-            mergeSeries(cur, [toPoint(item.time, item.metrics)], HISTORY_POINTS),
+            mergeSeries(
+              cur,
+              [toPoint(item.time, item.metrics)],
+              HISTORY_POINTS,
+            ),
           );
         }
         setHistoryVersion((v) => v + 1);
@@ -115,11 +150,25 @@ export function useFleet(): FleetState {
   // Re-sync after a reconnect (events sent while we were disconnected are gone).
   const previous = useRef<ConnectionState>(connection);
   useEffect(() => {
-    if (connection === "open" && previous.current === "reconnecting") void resync();
+    if (connection === "open" && previous.current === "reconnecting")
+      void resync();
     previous.current = connection;
   }, [connection, resync]);
 
-  const history = useCallback((id: string) => historyRef.current.get(id) ?? [], []);
+  const history = useCallback(
+    (id: string) => historyRef.current.get(id) ?? [],
+    [],
+  );
 
-  return { machines, limits, overview, connection, loading, error, history, historyVersion };
+  return {
+    machines,
+    limits,
+    overview,
+    predictions,
+    connection,
+    loading,
+    error,
+    history,
+    historyVersion,
+  };
 }

@@ -24,6 +24,7 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ.setdefault("DEPENDENCY_TIMEOUT_SECONDS", "0.5")
 # Tests drive the telemetry pipeline directly; MQTT tests start their own broker.
 os.environ["MQTT_ENABLED"] = "false"
+os.environ["PREDICTIONS_ENABLED"] = "false"  # tests run predictions explicitly
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -36,7 +37,9 @@ from app.main import app  # noqa: E402
 from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
-TABLES = "machine_states, machine_readings, sensor_readings, sensors, assets, sites"
+TABLES = (
+    "machine_predictions, machine_states, machine_readings, sensor_readings, sensors, assets, sites"
+)
 
 
 @pytest.fixture(scope="session")

@@ -151,6 +151,108 @@ export type SimulatorStatusOut = {
   status: SimulatorStatus | null;
 };
 
+// --- Predictive maintenance (services/api/app/schemas/prediction.py) -------------------
+
+export type RiskLevel = "low" | "elevated" | "high";
+export type Confidence = "high" | "medium" | "low";
+
+export type ForecastPoint = {
+  horizon_min: number;
+  at: string;
+  value: number;
+  /** ~10th / 90th percentile band from validation residuals. */
+  low: number;
+  high: number;
+};
+
+export type Prediction = {
+  id: string;
+  machine_id: string;
+  machine_tag: string | null;
+  created_at: string;
+  window_end: string;
+  model_version: string;
+  degradation: number;
+  failure_risk: number;
+  failure_risk_level: RiskLevel;
+  rul_hours: number | null;
+  rul_capped: boolean;
+  confidence: Confidence;
+  data_completeness: number;
+  temperature_forecast: ForecastPoint[];
+  vibration_forecast: ForecastPoint[];
+};
+
+export type HealthStatus = "healthy" | "watch" | "maintenance_soon" | "maintenance_now";
+
+export type HealthAssessment = {
+  machine_id: string;
+  machine_tag: string;
+  health_score: number;
+  status: HealthStatus;
+  summary: string;
+  prediction: Prediction;
+  stale: boolean;
+};
+
+export type RegressionMetrics = { mae: number; rmse: number; r2: number; n: number };
+export type ClassificationMetrics = {
+  precision: number;
+  recall: number;
+  f1: number;
+  roc_auc: number | null;
+  pr_auc: number | null;
+  false_positive_rate: number | null;
+  threshold: number;
+  positive_rate: number;
+  n: number;
+};
+export type TaskEvaluation = {
+  kind: "regression" | "classification";
+  selected: string;
+  threshold: number | null;
+  interval: [number, number] | null;
+  validation: Record<string, Partial<RegressionMetrics & ClassificationMetrics>>;
+  /** Failure risk only: the "elevated" level and how it performs. */
+  early_warning?: {
+    threshold: number;
+    max_false_positive_rate: number;
+    cv: ClassificationMetrics;
+    test: ClassificationMetrics;
+  } | null;
+  test: Record<string, Partial<RegressionMetrics & ClassificationMetrics> & { algorithm?: string }>;
+};
+export type DatasetPart = { lives: number; failed_lives: number; minutes: number };
+export type ModelInfo = {
+  available: boolean;
+  version: string | null;
+  detail: string | null;
+  evaluation_note: string;
+  metadata: {
+    created_at: string;
+    seed: number;
+    stride_min: number;
+    config: {
+      failure_health: number;
+      risk_horizon_h: number;
+      rul_cap_h: number;
+      forecast_horizons_min: number[];
+    };
+    dataset: {
+      source: string;
+      machines: number;
+      readings: number;
+      time_range: [string, string];
+      lives_total: number;
+      train: DatasetPart;
+      validation: DatasetPart;
+      test: DatasetPart;
+    };
+    libraries: Record<string, string>;
+    tasks: Record<string, TaskEvaluation>;
+  } | null;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -211,6 +313,22 @@ export const api = {
       `/api/v1/machines/${encodeURIComponent(id)}/readings?${params}`,
       signal,
     );
+  },
+  model: (signal?: AbortSignal) => get<ModelInfo>("/api/v1/models/current", signal),
+  predictions: {
+    latest: (signal?: AbortSignal) => get<Prediction[]>("/api/v1/predictions/latest", signal),
+    history: (id: string, hours: number, signal?: AbortSignal) => {
+      const start = new Date(Date.now() - hours * 3_600_000).toISOString();
+      return get<Prediction[]>(
+        `/api/v1/machines/${encodeURIComponent(id)}/predictions?${new URLSearchParams({ start })}`,
+        signal,
+      );
+    },
+    health: (id: string, signal?: AbortSignal) =>
+      get<HealthAssessment>(`/api/v1/machines/${encodeURIComponent(id)}/health`, signal),
+    run: () => post<{ model_version: string; predicted: number; items: Prediction[] }>(
+      "/api/v1/predictions/run",
+    ),
   },
   simulator: {
     status: (signal?: AbortSignal) => get<SimulatorStatusOut>("/api/v1/simulator/status", signal),

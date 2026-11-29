@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { MachineState, Metrics, SimulatorStatus } from "@/lib/api";
+import type { MachineState, Metrics, Prediction, SimulatorStatus } from "@/lib/api";
 import { config } from "@/lib/config";
 
 /** Events from GET /api/v1/ws/live (services/api/app/api/v1/routes/live.py). */
@@ -29,6 +29,7 @@ export type LiveEvent =
       since: string;
     }
   | { type: "simulator"; status: SimulatorStatus }
+  | { type: "predictions"; items: Prediction[] }
   | { type: "heartbeat"; time: string };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting";

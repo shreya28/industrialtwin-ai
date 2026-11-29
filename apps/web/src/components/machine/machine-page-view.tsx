@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { MachineInsight } from "@/components/predictions/machine-insight";
 import { ConnectionPill } from "@/components/telemetry/connection-pill";
 import { MetricChart } from "@/components/telemetry/metric-chart";
 import { StateBadge } from "@/components/telemetry/state-badge";
@@ -45,6 +46,7 @@ export function MachinePageView() {
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [events, setEvents] = useState<MachineEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [predictionId, setPredictionId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,6 +70,10 @@ export function MachinePageView() {
   const onEvent = useCallback(
     (event: LiveEvent) => {
       setMachine((cur) => (cur ? ({ ...cur, ...applyEvent([cur], event)[0] } as MachineDetail) : cur));
+      if (event.type === "predictions") {
+        const mine = event.items.find((p) => p.machine_id === id);
+        if (mine) setPredictionId(mine.id);
+      }
       if (event.type === "readings") {
         const mine = event.items.filter((i) => i.id === id);
         if (mine.length) {
@@ -146,6 +152,15 @@ export function MachinePageView() {
             {machine.last_reading_at ? timeFmt.format(new Date(machine.last_reading_at)) : "never"}
           </p>
         </div>
+      </section>
+
+      <section className="rounded-lg border border-border bg-card/70 p-4" aria-label="AI predictions">
+        <h3 className="text-sm font-semibold">AI predictions</h3>
+        <p className="mb-3 text-[11px] text-muted-foreground">
+          From models trained on simulated run-to-failure history (see AI Insights for how they
+          were evaluated). Not validated on real equipment.
+        </p>
+        <MachineInsight machineId={id} predictionId={predictionId} series={series} />
       </section>
 
       <section aria-label="Trends" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

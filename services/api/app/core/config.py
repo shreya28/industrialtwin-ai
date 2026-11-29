@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     ingest_batch_size: int = Field(default=500, ge=1, le=10_000)
     ingest_flush_interval_s: float = Field(default=0.5, gt=0, le=10)
     ingest_queue_size: int = Field(default=10_000, ge=100)
+    # --- Predictive maintenance (ml/) ---
+    predictions_enabled: bool = True
+    # Directory with trained bundles (contains LATEST); relative paths resolve from the cwd.
+    model_dir: str = "../../ml/artifacts"
+    prediction_interval_s: float = Field(default=60.0, ge=5, le=3_600)
+    # Raw history fed to the model for each prediction (it needs >= 30 min of data).
+    prediction_window_min: int = Field(default=120, ge=30, le=24 * 60)
+
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
 

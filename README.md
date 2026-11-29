@@ -7,12 +7,16 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 3 — interactive 3D digital twin.** Ten simulated machines publish
-> correlated sensor data over MQTT; the API validates and stores every reading, evaluates
-> machine states and streams them over WebSockets. A 3D factory floor mirrors every machine's
-> live state, speed, temperature and vibration, alongside a monitoring dashboard and simulator
-> controls. Anomaly detection and predictive maintenance (ML) are next. Nothing below is
-> described as working unless it has been tested — see [docs/MILESTONES.md](docs/MILESTONES.md).
+> **Current stage: Milestone 4 — AI-powered predictive maintenance.** Ten simulated machines
+> publish correlated sensor data over MQTT. The API validates and stores every reading,
+> evaluates machine states and streams them over WebSockets. A 3D factory floor mirrors every
+> machine live. Models trained on the stored history (Random Forest, XGBoost and Gradient
+> Boosting, compared with simple baselines) estimate each machine's wear, its 24 h failure
+> risk and its remaining life, and forecast the next hour of temperature and vibration.
+> **All training and evaluation data is synthetic** (simulated run-to-failure histories). The
+> results show the pipeline works; they are not validated on real equipment. See
+> [ml/README.md](ml/README.md). Anomaly detection is next. Nothing below is described as
+> working unless it has been tested — see [docs/MILESTONES.md](docs/MILESTONES.md).
 
 ## Tech stack
 
@@ -53,11 +57,12 @@ industrialtwin-ai/
 │   ├── api/                       # FastAPI: REST, MQTT ingestion, WebSocket stream
 │   └── simulator/                 # MQTT machine simulator + fleet.json (10 machines)
 ├── libs/python/industrialtwin-common/   # shared MQTT service, topics, message schemas
-├── ml/                            # training & evaluation package (planned)
+├── ml/                            # predictive-maintenance training, evaluation, inference
 ├── infra/                         # Mosquitto config, Postgres init SQL
 ├── scripts/e2e_smoke.sh           # full-stack end-to-end test (Docker)
 ├── docs/                          # ARCHITECTURE.md, MILESTONES.md
 └── docker-compose.yml             # db, redis, mqtt, api-init, api, simulator, web
+                                   # (+ historian, trainer under the "ml" profile)
 ```
 
 ## Quick start — everything in Docker
@@ -212,6 +217,32 @@ should be simulated), then in the web app add a model to `components/twin/models
 Machines of a known type are placed automatically; unknown types appear in an "Unassigned bay"
 with a generic model, so new equipment is never silently hidden.
 
+## Predictive maintenance (AI Insights)
+
+The **AI Insights** page (`/insights`) has three parts:
+
+- **Fleet risk:** every machine ranked by predicted failure risk.
+- **Machine forecast:** the selected machine's measured temperature and vibration, followed
+  by the model's 15/30/60-minute forecast with an 80% band.
+- **Model performance:** test metrics for each candidate model and baseline, on held-out
+  machine lives.
+
+The machine pages show the same prediction. In the 3D twin, the **Failure risk** view colours
+each machine by its risk level, labels flag elevated and high risk, and the side panel shows
+the model's health estimate next to the simulator's ground truth.
+
+The models need labelled history. With Docker:
+
+```bash
+docker compose --profile ml run --rm historian   # replay simulated run-to-failure lives
+docker compose --profile ml run --rm trainer     # train + evaluate into the "models" volume
+```
+
+The API reloads the new model by itself and predicts every 60 s. A machine needs 30 min
+of current data before it gets a prediction. Methodology, features, leakage controls, results
+and limitations are in [ml/README.md](ml/README.md). Each trained bundle also writes its own
+`MODEL_CARD.md` with the metrics it achieved.
+
 ## Quality checks
 
 ```bash
@@ -231,8 +262,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 1 | Asset/sensor domain model, migrations, Timescale hypertable, CRUD API | ✅ Done |
 | 2 | MQTT simulator, ingestion, machine states, WebSocket stream, live dashboard, simulator control | ✅ Done |
 | 3 | Interactive 3D digital twin synchronised with live machine data | ✅ Done |
-| 4 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Next |
-| 5 | RUL prediction (XGBoost) with SHAP explanations | Planned |
+| 4 | Predictive maintenance: forecasts, degradation, failure risk, RUL (RF/XGBoost/GB vs baselines) | ✅ Done (synthetic data) |
+| 5 | Anomaly detection (Isolation Forest, LSTM autoencoder); SHAP explanations | Next |
 | 6 | Auth (JWT/RBAC) and mobile push alerts | Planned |
 | 7 | Real IoT hardware over the same MQTT contract | Planned |
 

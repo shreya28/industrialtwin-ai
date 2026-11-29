@@ -5,7 +5,8 @@
  *  - how live RPM maps to on-screen rotation.
  */
 
-import type { Limit, MachineState, MachineSummary, MachineType } from "@/lib/api";
+import type { Limit, MachineState, MachineSummary, MachineType, RiskLevel } from "@/lib/api";
+import { RISK_COLOR } from "@/lib/predictions";
 import { STATE_COLOR } from "@/lib/status";
 
 // --- layout ----------------------------------------------------------------------------------
@@ -89,13 +90,14 @@ export function homeView(aspect: number): {
 
 // --- colour mapping --------------------------------------------------------------------------
 
-export type ViewMode = "normal" | "temperature" | "vibration" | "health";
+export type ViewMode = "normal" | "temperature" | "vibration" | "health" | "risk";
 
 export const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: "normal", label: "Normal" },
   { id: "temperature", label: "Temperature" },
   { id: "vibration", label: "Vibration" },
   { id: "health", label: "Machine health" },
+  { id: "risk", label: "Failure risk" },
 ];
 
 /** Where the warning limit sits on the 0..1 scale (the alarm limit is 1). */
@@ -173,9 +175,12 @@ export function machineTint(
   mode: ViewMode,
   machine: Pick<MachineSummary, "state" | "latest">,
   limits: Partial<Record<string, Limit>> | undefined,
+  risk?: RiskLevel | null,
 ): string {
   if (mode === "normal") return machine.state === "offline" ? NO_DATA_BODY : NEUTRAL_BODY;
   if (mode === "health") return STATE_COLOR[machine.state];
+  // Predicted failure risk; machines without a prediction (or offline) show no colour.
+  if (mode === "risk") return risk && machine.state !== "offline" ? RISK_COLOR[risk] : NO_DATA_BODY;
   if (machine.state === "offline") return NO_DATA_BODY; // stale values are not shown as live
   const metric = mode === "temperature" ? "temperature_c" : "vibration_mm_s";
   const ratio = limitRatio(machine.latest?.metrics[metric], limits?.[metric]);

@@ -20,6 +20,8 @@ dependencies = [
     "tzdata>=2024.2",  # IANA zones for timezone validation in slim containers
     # Shared MQTT service + message schemas (libs/python/industrialtwin-common).
     "industrialtwin-common",
+    # Predictive-maintenance features and model inference (ml/).
+    "industrialtwin-ml",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +31,7 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
+    "pandas-stubs>=2.2",
     "amqtt>=0.11",  # in-process MQTT broker for integration tests
 ]
 

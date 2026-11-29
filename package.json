@@ -15,9 +15,10 @@
     "check:common": "cd libs/python/industrialtwin-common && ../../../services/api/.venv/bin/ruff check . && ../../../services/api/.venv/bin/ruff format --check . && ../../../services/api/.venv/bin/mypy industrialtwin_common tests && ../../../services/api/.venv/bin/pytest -q",
     "check:sim": "cd services/simulator && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy industrialtwin_sim tests && .venv/bin/pytest -q",
     "check:api": "cd services/api && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy app tests && .venv/bin/pytest -q",
+    "check:ml": "scripts/check_ml.sh",
     "check:web": "npm --prefix apps/web run lint && npm --prefix apps/web run typecheck && npm --prefix apps/web test",
     "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck",
-    "check": "npm run check:common && npm run check:sim && npm run check:api && npm run check:web && npm run check:mobile",
+    "check": "npm run check:common && npm run check:sim && npm run check:api && npm run check:ml && npm run check:web && npm run check:mobile",
     "infra:up": "docker compose up -d db redis mqtt",
     "infra:down": "docker compose down",
     "e2e": "scripts/e2e_smoke.sh"
