@@ -45,7 +45,8 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: services/simulator/pyproject.toml
-      - run: pip install -e ../../libs/python/industrialtwin-common -e ".[dev]"
+      # compat mode: the default editable install uses an import hook mypy cannot follow.
+      - run: pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy industrialtwin_sim tests
@@ -81,7 +82,8 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: services/api/pyproject.toml
-      - run: pip install -e ../../libs/python/industrialtwin-common -e ".[dev]"
+      # compat mode: the default editable install uses an import hook mypy cannot follow.
+      - run: pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy app tests

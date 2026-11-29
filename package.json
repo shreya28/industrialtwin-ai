@@ -4,7 +4,7 @@
   "description": "IndustrialTwin AI monorepo — task runner only. Each app keeps its own dependencies.",
   "scripts": {
     "install:all": "npm run install:py && npm --prefix apps/web install && npm --prefix apps/mobile install",
-    "install:py": "cd services/api && python3 -m venv .venv && .venv/bin/pip install -e ../../libs/python/industrialtwin-common -e \".[dev]\" && cd ../simulator && python3 -m venv .venv && .venv/bin/pip install -e ../../libs/python/industrialtwin-common -e \".[dev]\"",
+    "install:py": "cd services/api && python3 -m venv .venv && .venv/bin/pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e \".[dev]\" && cd ../simulator && python3 -m venv .venv && .venv/bin/pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e \".[dev]\"",
     "db:migrate": "cd services/api && .venv/bin/alembic upgrade head",
     "fleet:register": "cd services/api && .venv/bin/python -m app.scripts.register_fleet ../simulator/fleet.json",
     "dev:broker": "cd services/api && .venv/bin/amqtt -c ../../infra/dev-broker/amqtt.yaml",
