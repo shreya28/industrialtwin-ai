@@ -14,7 +14,8 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+# public/ may be empty, and git does not track empty folders; make sure it exists.
+RUN mkdir -p public && npm run build
 
 FROM node:24-slim AS run
 WORKDIR /app
