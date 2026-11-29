@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     prediction_interval_s: float = Field(default=60.0, ge=5, le=3_600)
     # Raw history fed to the model for each prediction (it needs >= 30 min of data).
     prediction_window_min: int = Field(default=120, ge=30, le=24 * 60)
+    # Milestone 5: PSI/KS drift checks against the training references.
+    drift_interval_s: float = Field(default=900.0, ge=60, le=24 * 3_600)
 
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)

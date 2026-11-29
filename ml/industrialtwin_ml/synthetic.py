@@ -47,13 +47,65 @@ def make_life(
     return frame
 
 
-def make_history(machine_id: str, machine_type: str, seed: int, lives: int = 6) -> MachineHistory:
+# Transient fault signatures (multiplicative / additive changes on top of normal behaviour).
+# "mechanical_electrical" is never injected by default: tests use it as an *unseen* pattern.
+FAULTS = ("overheating", "pressure_drop", "power_surge", "bearing_wear", "mechanical_electrical")
+
+
+def inject_fault(
+    frame: pd.DataFrame, kind: str, start: int, minutes: int, rng: np.random.Generator
+) -> None:
+    """Apply a fault to ``frame`` rows [start, start+minutes) in place and label them."""
+    end = min(start + minutes, len(frame))
+    if end <= start:
+        return
+    idx = frame.index[start:end]
+    ramp = np.linspace(0.3, 1.0, end - start)
+    if kind == "overheating":
+        frame.loc[idx, "temperature_c"] += 14 * ramp
+    elif kind == "pressure_drop":
+        frame.loc[idx, "pressure_bar"] *= 0.62
+    elif kind == "power_surge":
+        frame.loc[idx, "current_a"] *= 1.28
+        frame.loc[idx, "power_kw"] *= 1.28
+    elif kind == "bearing_wear":
+        frame.loc[idx, "vibration_mm_s"] *= 1 + 1.2 * ramp
+        frame.loc[idx, "vibration_mm_s"] += rng.normal(0, 0.25, len(idx))
+    elif kind == "mechanical_electrical":
+        frame.loc[idx, "vibration_mm_s"] *= 1 + 0.9 * ramp
+        frame.loc[idx, "current_a"] *= 1 + 0.2 * ramp
+        frame.loc[idx, "pressure_bar"] *= 1 + 0.15 * ramp
+    else:
+        raise ValueError(f"unknown fault {kind}")
+    frame.loc[idx, "sim_scenario"] = kind
+
+
+def make_history(
+    machine_id: str,
+    machine_type: str,
+    seed: int,
+    lives: int = 6,
+    faults: tuple[str, ...] = (),
+    faults_per_life: int = 2,
+) -> MachineHistory:
+    """``faults``: transient fault kinds to inject at random times (none by default, so
+    M4 tests keep their original data)."""
     rng = np.random.default_rng(seed)
     parts = []
     cursor = pd.Timestamp("2026-01-01", tz="UTC")
     for i in range(lives):
         rate = 0.0 if i % 3 == 2 else rng.uniform(0.02, 0.06)  # some lives stay healthy
         life = make_life(rng, cursor, minutes=int(rng.uniform(26, 34) * 60), rate=rate)
+        if faults:
+            life["sim_scenario"] = life["sim_scenario"].astype(object)
+            for _ in range(faults_per_life):
+                inject_fault(
+                    life,
+                    str(rng.choice(faults)),
+                    start=int(rng.uniform(120, max(121, len(life) - 120))),
+                    minutes=int(rng.uniform(30, 60)),
+                    rng=rng,
+                )
         parts.append(life)
         cursor = life.index[-1] + pd.Timedelta(hours=2)
     return MachineHistory(

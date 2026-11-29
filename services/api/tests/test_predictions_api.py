@@ -11,24 +11,10 @@ import numpy as np
 import pytest
 from httpx import AsyncClient
 from industrialtwin_ml.data import load_histories
-from industrialtwin_ml.synthetic import make_history
-from industrialtwin_ml.train import save, train
 from sqlalchemy import create_engine
 
 from app.telemetry.runtime import TelemetryRuntime
 from tests.telemetry_helpers import FACTORY, NORMAL, message, register_test_fleet, topic
-
-
-@pytest.fixture(scope="session")
-def model_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    histories = [
-        make_history("PMP-1", "pump", 1),
-        make_history("FAN-1", "fan", 2),
-        make_history("GBX-1", "gearbox", 3),
-    ]
-    out = tmp_path_factory.mktemp("models")
-    save(train(histories, algorithms=("random_forest",), stride=15), out)
-    return out
 
 
 async def _ingest_minutes(
@@ -188,7 +174,9 @@ async def test_history_is_averaged_per_minute_in_sql_like_training(
     await fresh_runtime.ingest.drain()
     machine = next(m for m in fresh_runtime.registry.all() if m.machine_id == "PMP-1")
 
-    got = await fresh_runtime.predictions._recent(machine.asset_id, end, timedelta(minutes=10))
+    got = (await fresh_runtime.predictions._recent(machine.asset_id, end, timedelta(minutes=10)))[
+        list(METRICS)
+    ]
     expected = to_minutely(pd.DataFrame(raw).set_index("time"))[list(METRICS)]
     expected.index = pd.to_datetime(expected.index, utc=True)
     pd.testing.assert_frame_equal(got, expected, check_freq=False, check_names=False, rtol=1e-5)

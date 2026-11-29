@@ -38,7 +38,8 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
-    "machine_predictions, machine_states, machine_readings, sensor_readings, sensors, assets, sites"
+    "machine_anomalies, drift_events, machine_predictions, machine_states, machine_readings, "
+    "sensor_readings, sensors, assets, sites"
 )
 
 
@@ -112,3 +113,20 @@ async def make_sensor(c: AsyncClient, asset_id: str, **overrides: Any) -> dict[s
         "sampling_rate_hz": 10,
     }
     return await create(c, "/api/v1/sensors", **{**body, **overrides})
+
+
+@pytest.fixture(scope="session")
+def model_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A small bundle actually trained in the test session (Random Forest on synthetic
+    histories, including the milestone-5 anomaly layer). Shared by the API test modules."""
+    from industrialtwin_ml.synthetic import make_history
+    from industrialtwin_ml.train import save, train
+
+    histories = [
+        make_history("PMP-1", "pump", 1),
+        make_history("FAN-1", "fan", 2),
+        make_history("GBX-1", "gearbox", 3),
+    ]
+    out = tmp_path_factory.mktemp("models")
+    save(train(histories, algorithms=("random_forest",), stride=15), out)
+    return out

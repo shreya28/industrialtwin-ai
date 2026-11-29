@@ -177,7 +177,7 @@ Details: [ml/README.md](../ml/README.md).
 - [x] API image installs the ML package (with `libgomp1` for XGBoost); verified by building it
 - [x] Compose profile `ml`: `historian` and `trainer` one-shot services; shared `models` volume
 - [x] CI: ML job (lint, types, tests); API job installs `ml/`; e2e runs historian + trainer
-- [ ] CI for this branch — pending (not pushed yet)
+- [x] CI for this branch (PR #4, all seven checks green)
 
 ### Known limitations
 - Synthetic data only. Degradation is easy on this simulator (R² ≈ 0.99); expect far less on real machines.
@@ -186,3 +186,68 @@ Details: [ml/README.md](../ml/README.md).
 - RUL is the weakest task; the logistic baseline is competitive on failure risk.
 - Faults much faster than the training lives are detected late, and confidence doesn't flag them.
 - No anomaly detection, explanations (SHAP) or retraining loop yet (M5+).
+
+## Milestone 5 — Anomaly detection and adaptive model learning
+
+**Synthetic data only**, as in M4. Details and numbers: [ml/README.md](../ml/README.md).
+
+### Investigation of the M4 fast fault
+- [x] Replayed the stored PMP-101 window. The fault was ~3x faster than any training life;
+  the per-feature confidence check was blind (0–3 of ~150 features out of range); the
+  sensors trailed health. Both limited observability and undetected unusualness contributed.
+- [x] A trend-speed guard was tested and rejected: it did not separate the fault and caused false alarms.
+
+### Anomaly detection
+- [x] Load-conditioned multivariate detectors per machine type: Isolation Forest, MCD
+  Mahalanobis and autoencoder, with a 2-of-3 vote and thresholds from held-out normal data
+- [x] Categories: vibration, thermal, pressure, power, combined mechanical + electrical
+- [x] SHAP sensor contributions, presented as association rather than cause
+- [x] Evaluated per fault against the limit-rule baseline (real simulator history: ensemble
+  12/13 episodes at a 3.5 min median delay; baseline 11/13 at 7.5 min; 2.0 % false alarms)
+
+### Known / unseen / uncertain
+- [x] Fault-pattern prototypes (directions, several per fault, including stable wear)
+- [x] Distribution guard on the M4 feature space; prediction scores are never changed
+- [x] Leave-one-fault-out evaluation of "unseen"
+
+### Drift
+- [x] PSI and KS drift on load-conditioned residuals and per-machine operating profile, against each
+  machine's normal training operation (fleet-pooled and all-rows references were tried and rejected)
+- [x] ADWIN on forecast error, anomaly score and (simulation-only) concept drift
+
+### Adaptive learning
+- [x] Registry over `MODEL_DIR` (adopts the M4 `LATEST`), version history, candidates
+- [x] New-data validation; champion/challenger on lives neither model saw; predefined gates
+- [x] Gated promotion (CLI and API, 409 otherwise) and rollback; training never auto-deploys
+- [x] Real-data check: an M5 candidate against the adopted M4 champion was rejected for lack of
+  new evidence (0 lives unseen by both); its promotion was refused and `LATEST` was unchanged
+
+### API and dashboard
+- [x] Migration 0004 (`machine_anomalies`, `drift_events`), round-trip and `alembic check`
+- [x] Endpoints: `/anomalies`, `/anomalies/latest`, `/anomalies/summary`,
+  `/machines/{id}/anomalies`, `/drift/events`, `/models`, `/models/{v}/promote`, `/models/rollback`
+- [x] Anomalies page, machine-page section, twin "Anomalies" view and alert flags, checked in the
+  browser against the live Docker stack with the real-data bundle
+- [x] Fixed an M3 bug found during this check: the twin's WebGL probe created a new context on every
+  render (via `useSyncExternalStore`), so with live updates the browser evicted the 3D scene's
+  own context. The probe now runs once and frees its context; the scene stays alive under live data.
+
+### Tests
+- [x] ML: detection, multivariate (load-conditioned) case, known and unseen faults, fast
+  fault (detected as a known pattern), missing data, false positives, PSI/KS/ADWIN, concept drift, registry, champion/challenger, M4 bundles
+- [x] API: episodes, ADWIN streams, PSI/KS check in a real cycle, registry endpoints; all M4 tests unchanged
+- [x] Web: helpers and twin tint
+- [ ] CI for this branch — pending (not pushed yet)
+
+### Finding: a gap between training and serving data
+- The drift monitor flagged major residual drift on 6 of 10 machines. Cause confirmed: training
+  history comes from the historian at **1 reading per minute**, while live data averages
+  **58.8 per minute**. Live minute means are about 9x less noisy (FAN-402 vibration residual sd
+  0.0011 vs 0.0101) and slightly offset. This affects M4's noise features too. Not fixed in M5:
+  the historian should emit the live sampling rate, or live data should be resampled to match
+  training (a pipeline decision).
+
+### Known limitations
+- 2.0 % per-minute false alarms; similar faults (bearing wear vs degradation) can't be told
+  apart as "unseen"; worn gearboxes raise false "unseen" alerts (cause not established); the
+  fast fault is caught ~22 min in as a known pattern, not flagged as out of distribution.

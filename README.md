@@ -7,7 +7,11 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 4 — AI-powered predictive maintenance.** Ten simulated machines
+> **Current stage: Milestone 5 — anomaly detection and adaptive model learning.** Multivariate
+> detectors compare every machine with its normal behaviour at the current load, classify
+> what they see as known, unseen or uncertain, explain it with SHAP sensor contributions,
+> monitor data and error drift, and manage model versions with gated promotion and rollback.
+> Builds on **Milestone 4 — AI-powered predictive maintenance.** Ten simulated machines
 > publish correlated sensor data over MQTT. The API validates and stores every reading,
 > evaluates machine states and streams them over WebSockets. A 3D factory floor mirrors every
 > machine live. Models trained on the stored history (Random Forest, XGBoost and Gradient
@@ -243,6 +247,34 @@ of current data before it gets a prediction. Methodology, features, leakage cont
 and limitations are in [ml/README.md](ml/README.md). Each trained bundle also writes its own
 `MODEL_CARD.md` with the metrics it achieved.
 
+## Anomaly intelligence (milestone 5)
+
+The **Anomalies** page (`/anomalies`) shows:
+
+- **Summary:** total, critical and warning anomaly episodes, investigation alerts, machines
+  that are unusual right now, drift events and out-of-distribution episodes.
+- **Fleet now:** each machine's current status.
+- **Anomaly timeline:** episodes started per hour.
+- **Episodes:** each with its sensor-contribution analysis (SHAP).
+- **Drift events:** PSI, Kolmogorov–Smirnov and ADWIN.
+- **Model adaptation:** versions, gate results, and promotion/rollback history.
+
+Machine pages show the latest assessment and episodes. The 3D twin has an **Anomalies**
+view mode and flags machines with an investigation alert.
+
+New models trained after the first are **candidates**. They are compared with the champion
+on machine lives neither model has seen, and served only after an explicit, gated
+promotion:
+
+```bash
+docker compose --profile ml run --rm trainer                       # trains a candidate
+docker compose --profile ml run --rm trainer industrialtwin-models --models /models status
+docker compose --profile ml run --rm trainer industrialtwin-models --models /models promote <version> --reason "..."
+```
+
+Methods, results, the investigation of the M4 fast fault, and limitations are in
+[ml/README.md](ml/README.md#milestone-5--anomaly-detection-drift-and-adaptive-learning).
+
 ## Quality checks
 
 ```bash
@@ -263,7 +295,7 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 2 | MQTT simulator, ingestion, machine states, WebSocket stream, live dashboard, simulator control | ✅ Done |
 | 3 | Interactive 3D digital twin synchronised with live machine data | ✅ Done |
 | 4 | Predictive maintenance: forecasts, degradation, failure risk, RUL (RF/XGBoost/GB vs baselines) | ✅ Done (synthetic data) |
-| 5 | Anomaly detection (Isolation Forest, LSTM autoencoder); SHAP explanations | Next |
+| 5 | Anomaly detection (Isolation Forest, Mahalanobis, autoencoder), known/unseen/uncertain, SHAP, drift (PSI, KS, ADWIN), champion/challenger with gated promotion and rollback | ✅ Done (synthetic data) |
 | 6 | Auth (JWT/RBAC) and mobile push alerts | Planned |
 | 7 | Real IoT hardware over the same MQTT contract | Planned |
 

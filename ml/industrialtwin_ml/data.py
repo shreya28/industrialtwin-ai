@@ -121,6 +121,13 @@ def split_lives(readings: pd.DataFrame, gap_min: int = LIFE_GAP_MIN) -> list[pd.
     return [part for _, part in readings.groupby(life_id, sort=True)]
 
 
+def scenario_per_minute(readings: pd.DataFrame) -> pd.Series:
+    """Simulator ground-truth fault label per minute (None = no fault). Labels only."""
+    if "sim_scenario" not in readings:
+        return pd.Series(None, index=readings.resample(RESAMPLE).size().index, dtype=object)
+    return readings["sim_scenario"].resample(RESAMPLE).last()
+
+
 def to_minutely(readings: pd.DataFrame) -> pd.DataFrame:
     """Mean of each metric per minute (missing minutes stay NaN); ground truth kept as last."""
     metrics = readings[list(METRICS)].resample(RESAMPLE).mean()

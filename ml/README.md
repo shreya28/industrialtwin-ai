@@ -306,3 +306,211 @@ export DYLD_FALLBACK_LIBRARY_PATH=$(python -c "import sklearn,os;print(os.path.j
 ```
 
 Linux images install `libgomp1` (see `services/api/Dockerfile`).
+
+---
+
+# Milestone 5 — anomaly detection, drift and adaptive learning
+
+The anomaly / novelty / drift layer is trained in the same run as the M4 models, on the
+**same life split**, and is saved in the same bundle (`schema` 4). Inference still accepts
+M4 bundles (`schema` 3); then the anomaly endpoints report that no layer is loaded.
+
+## Why: the M4 fast-fault investigation
+
+In M4, a degradation fault injected on PMP-101 (intensity 3, real time) did not reach the
+"elevated" failure-risk level within 27 minutes. The degradation estimate rose only from
+0.054 to 0.093 while the true value went from 0.064 to 0.251. Replaying the stored
+readings (`2026-11-29 11:14–11:42 UTC`) showed four things:
+
+- **Out of the training range.** The fault removed about 0.8 health per hour. Across the
+  training lives, the largest drop per hour had a median of 0.05, a 95th percentile of 0.24
+  and a maximum of 0.29. So the fault was about 3× faster than anything in training.
+- **The confidence check was blind.** M4's per-feature range check found only 0–3 of the
+  ~150 features outside their training 1–99 % range at any minute, so confidence stayed "high".
+- **Limited observability.** On the limit-normalised scale (warning = 0.67), vibration only
+  rose from 0.33 to 0.41, mostly in the last minutes. Temperature moved between 0.11 and 0.21,
+  following load. Current and power were dominated by load swings. The simulator's vibration
+  grows with (1 − health)^1.5 and its friction heat passes through thermal inertia, so the
+  sensors lag the true health.
+- **The degradation model** learned the slow-life relationship, where sensor levels have
+  time to settle. In a fast fault they trail health.
+
+The conclusions:
+
+1. Part of the miss is physical. Early in such a fault, the evidence is small compared with
+   normal load-driven variation, and no honest model can report 0.25 wear from it.
+2. The other part is detectable unusualness. M5 compares readings with *normal at the
+   current load*, multivariately, and labels the situation, without changing any
+   prediction score.
+
+## Method
+
+**Normal-behaviour model, per machine type** (`anomaly.py`):
+
+- **Load conditioning.** A linear model per sensor predicts the normal level from the
+  operating point (utilisation, speed, and their interaction).
+- **Detector inputs.** The standardised residuals (actual minus expected) and the 15-minute
+  variability of temperature, vibration, pressure, current and power: ten correlated features.
+- **Detectors.** Isolation Forest; robust Mahalanobis distance (Minimum Covariance
+  Determinant), which uses the covariance between sensors; and an autoencoder (MLP 10-16-4-16-10).
+- **Thresholds.** The 99th (warning) and 99.9th (critical) percentile of each detector's
+  score on held-out *normal* minutes from the validation lives. A minute is anomalous only
+  when **2 of 3** detectors agree.
+- **Training data.** Only normal minutes: no fault now or in the previous 15 minutes, and
+  ground-truth health ≥ 0.9. Ground truth selects data and labels; it is never an input.
+  A test checks that detector inputs ignore the future and contain no ground truth.
+- **Category.** The anomaly is named after its top contributing sensor: abnormal vibration,
+  thermal, pressure, power consumption, or combined mechanical + electrical (vibration and
+  current/power each ≥ 25 %).
+
+**Explanations (SHAP).** Tree SHAP values of the Isolation Forest, summed per sensor and
+normalised to shares. These are contributions to the *anomaly score*: association, not cause.
+
+**Known versus unseen** (`novelty.py`):
+
+- **Fault library.** For each machine type, the detected minutes of each training fault,
+  including stable wear, are stored as unit-length deviation vectors (the *pattern*: which
+  sensors move, in which direction).
+- **Prototypes.** k-means groups each fault into up to 4 prototypes. Each has a radius
+  covering 95 % of its minutes, with a minimum chord of 0.3 (about 17°).
+- **Matching.** An anomaly inside some prototype is a *known fault*; inside none, an
+  *unseen pattern*, which raises an investigation alert.
+- **Distribution guard.** Isolation Forest plus shrunk-covariance Mahalanobis on the M4
+  features (PCA 20) flags minutes where the M4 predictions are outside their training data.
+- **Status.** *known operating*, *known fault*, *unseen pattern* or *uncertain* (too little
+  data, or outside the training distribution). An investigation alert is raised for unseen
+  patterns, and for uncertainty caused by being outside the distribution. **The M4 scores
+  are never changed**, and a test checks this.
+
+**Drift** (`drift.py`):
+
+- **What is compared.** Each machine is compared with **its own normal operation** in its
+  training lives; the machine type is used for machines that were not in training.
+  - **Sensor behaviour:** the *load-conditioned residuals* (reading minus normal at this
+    load), so a different phase of the load cycle is not counted as drift.
+  - **Operating profile:** raw load, speed and power.
+- **Only normal minutes.** At run time, only minutes the detectors judge normal are compared.
+  Wear and faults are anomalies, not drift; drift means normal behaviour itself has changed.
+- **Tests.** PSI against training quantile bins, plus a two-sample Kolmogorov–Smirnov test
+  (Bonferroni-corrected) against a stored reference sample. The KS test uses every 10th
+  minute, because minute data is strongly autocorrelated and the test assumes independent
+  samples. Drift is reported only when PSI ≥ 0.1 **and** KS p < 0.01, with one event per
+  machine and kind per check.
+- **Why this design.** Two earlier designs were tested and replaced. A fleet-pooled
+  reference, and a reference of all training rows (wear included), each made healthy
+  machines look drifted, with PSI above 3.
+- **Online changes:** ADWIN (variance bound, Bifet & Gavaldà 2007) on three streams: the
+  15-minute temperature-forecast error, the anomaly score, and — **in simulation only, where
+  ground truth exists** — the error of the degradation estimate (concept drift).
+
+**Adaptive learning** (`registry.py`, `adapt.py`):
+
+- **Registry.** `MODEL_DIR/registry.json` records each version's status and gate report,
+  plus the promotion history. `LATEST` still names the served model, so M4 deployments keep
+  working, and an existing `LATEST` is adopted as the champion.
+- **First model.** `industrialtwin-train` makes the first model the champion. After that it
+  produces *candidates*, which are never served automatically.
+- **Evaluation.** A candidate is compared with the champion on lives **neither has seen**:
+  candidate test lives that start after the champion's data ended.
+- **Gates** (all required):
+  - new-data validation (enough lives, valid features, completeness, newer data);
+  - at least 3 new lives, at least 1 of them failed;
+  - MAE no more than 5 % worse than the champion's for each regression task;
+  - failure-risk ROC-AUC within 0.02 of the champion's, and at least 0.70;
+  - beats the mean baselines;
+  - anomaly false-alarm rate ≤ 2 %.
+- **Actions.** `industrialtwin-models promote` re-checks the stored gate report and refuses
+  otherwise. `rollback` returns to the champion that the current one replaced. The same
+  actions are exposed in the API.
+
+## Results (real simulator history, held-out test lives, synthetic)
+
+Bundle trained on 283,965 readings, 71 lives (test 20). The ensemble, compared with the
+rule-based limit check as the baseline:
+
+| method | false-positive rate (normal minutes) | fault episodes detected | median delay (min) |
+|---|---|---|---|
+| Isolation Forest | 0.98 % | 9 / 13 | 4 |
+| Mahalanobis (MCD) | 2.83 % | 12 / 13 | 2 |
+| Autoencoder | 3.70 % | 12 / 13 | 3.5 |
+| **Ensemble (2 of 3)** | **2.01 %** | **12 / 13** | **3.5** |
+| Limit rule (baseline) | 0 % | 11 / 13 | 7.5 |
+
+Known versus unseen, leave one fault type out of the library, measured on test anomalies:
+
+| fault | called known when in training | called unseen when held out |
+|---|---|---|
+| bearing wear | 99.6 % | 1.0 % |
+| degradation | 99.5 % | 0.5 % |
+| power surge | 100 % | 61.5 % (26 minutes) |
+| stable wear | 61.5 % | 65.2 % |
+
+Overheating and pressure drop could not be measured: no machine type had them both in
+training and in test.
+
+**The fast fault, replayed with this bundle.** No change until 11:32. At 11:36 (true
+degradation 0.19): *warning*, known fault pattern, top contributors vibration 50 % and
+temperature 22 %. At 11:40: *critical*. M4 alone reported "low risk, high confidence"
+throughout. The distribution guard did **not** fire.
+
+**Gated adaptation, on real data.** A full M5 candidate, trained on the stored history,
+was evaluated against the adopted M4 champion:
+
+- It passed data validation and beat every mean baseline.
+- It was **rejected** at `enough_new_evidence`: no complete machine life had been recorded
+  since the champion's data ended, so there were 0 lives unseen by both models.
+- `LATEST` stayed on the champion. Promoting the rejected version and rolling back without a
+  previous champion were both refused by the CLI.
+
+**A gap between training and serving data, found by the drift monitor.** On the live
+stack, 6 of 10 machines showed major residual drift against their own normal training
+operation. The cause is in the data, not the monitor:
+
+- **Sampling rate.** The historian that produced the training history writes **1 reading
+  per minute**; live machines report about **59 per minute**, averaged per minute.
+- **Effect.** Live minute means are about 9× less noisy (FAN-402 vibration residual: sd
+  0.0011 live vs 0.0101 in training) and slightly offset.
+- **Scope.** Every noise-related feature, in M4 as well as M5, sees a narrower distribution
+  in service than in training.
+- **Fix (not made here; it is a data-pipeline decision).** Either make the historian emit
+  the live sampling rate, or resample live data to one reading per minute.
+
+## M5 limitations (read before relying on it)
+
+- **Ensemble false alarms.** The 2.0 % rate is per minute, so a healthy machine still raises
+  an occasional warning episode. It sits just above the 2 % promotion gate, so a candidate
+  with this rate would be refused.
+- **Similar faults cannot be told apart.** Bearing wear and degradation move the same sensors,
+  so either one covers the other: with one held out, it is called "unseen" only 0.5–1 % of the
+  time. "Unseen" means *unlike every known pattern*.
+- **Worn gearboxes raise false alerts.** GBX-501/502, worn but stable (health ≈ 0.85), are
+  flagged "unseen" even though the gearbox library has 162 stable-wear minutes. Their live
+  deviation pattern differs from those minutes, and the cause has not been established.
+  Fans have no stable-wear minutes at all.
+- **The fast fault.** It is detected about 22 minutes in, as a *known* degradation pattern.
+  Its speed was not flagged as out of distribution. A trend-only guard (MCD on slope and
+  delta features) was tested and rejected: the fault's distance was 7.5–13 against a
+  threshold of 58, because training transients have steeper slopes, and it flagged 2–8 % of
+  live minutes on three healthy machines.
+- **Tuned on synthetic data.** The prototype radius floor and the 2-of-3 vote were set on
+  synthetic data. The evaluations above show their effect; they are not universal settings.
+- **Drift is for subtle changes.** On this simulator the detectors are sensitive: a 1.5 °C
+  temperature offset already makes about 97 % of minutes anomalous. Such a change surfaces
+  as anomaly episodes and as an ADWIN sensor-behaviour change. The PSI/KS check only covers
+  shifts too small to flag minute by minute, plus operating-profile changes.
+- **Short windows can mislead.** A 6-hour window shorter than the plant's own operating
+  cycle can still make PSI noisy. That is why it is paired with a thinned KS test.
+- **Concept drift needs labels.** That monitor exists only where ground truth does, i.e. in
+  simulation. On real equipment, prediction-error drift (the forecasts) is the available signal.
+- **Not causal.** SHAP shares and residuals describe *what is unusual*, not *why*.
+
+## Running it
+
+```bash
+industrialtwin-models --models artifacts status
+industrialtwin-models --models artifacts candidate --database-url "postgresql+psycopg://..." --trigger "drift: ..."
+industrialtwin-models --models artifacts promote <version> --reason "..."   # refused unless gates passed
+industrialtwin-models --models artifacts rollback --reason "..."
+```
+
+In Docker, prefix these with `docker compose --profile ml run --rm trainer`.

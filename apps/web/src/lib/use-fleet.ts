@@ -7,6 +7,7 @@ import {
   type DashboardOverview,
   type Limit,
   type MachineSummary,
+  type AnomalyAssessment,
   type Prediction,
 } from "@/lib/api";
 import {
@@ -14,6 +15,7 @@ import {
   type LiveEvent,
   useLiveStream,
 } from "@/lib/live";
+import { mergeAssessments } from "@/lib/anomalies";
 import { mergePredictions } from "@/lib/predictions";
 import {
   applyEvent,
@@ -32,6 +34,8 @@ export type FleetState = {
   overview: DashboardOverview | null;
   /** Latest model prediction per machine id (absent until a model has run). */
   predictions: Record<string, Prediction>;
+  /** Latest anomaly assessment per machine id (milestone 5; absent without that layer). */
+  assessments: Record<string, AnomalyAssessment>;
   connection: ConnectionState;
   loading: boolean;
   error: string | null;
@@ -52,6 +56,9 @@ export function useFleet(): FleetState {
   const [predictions, setPredictions] = useState<Record<string, Prediction>>(
     {},
   );
+  const [assessments, setAssessments] = useState<
+    Record<string, AnomalyAssessment>
+  >({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -66,26 +73,28 @@ export function useFleet(): FleetState {
 
   // Fetch only; state is applied in promise callbacks (never synchronously in an effect).
   const fetchSnapshot = useCallback(async (signal?: AbortSignal) => {
-    const [page, ov, latest] = await Promise.all([
+    const [page, ov, latest, assessed] = await Promise.all([
       api.machines(signal),
       api.overview(signal),
       // Predictions are optional: no trained model must not break the live view.
       api.predictions.latest(signal).catch(() => [] as Prediction[]),
+      api.anomalies.latest(signal).catch(() => [] as AnomalyAssessment[]),
     ]);
     // Limits change rarely: fetch them once per machine.
     const missing = page.items.filter((m) => !knownLimits.current.has(m.id));
     const details = await Promise.all(
       missing.map((m) => api.machine(m.id, signal)),
     );
-    return { page, ov, details, latest };
+    return { page, ov, details, latest, assessed };
   }, []);
 
   const resync = useCallback(
     (signal?: AbortSignal) =>
       fetchSnapshot(signal).then(
-        ({ page, ov, details, latest }) => {
+        ({ page, ov, details, latest, assessed }) => {
           setMachines(page.items);
           setPredictions((cur) => mergePredictions(cur, latest));
+          setAssessments((cur) => mergeAssessments(cur, assessed));
           setOverview(ov);
           setError(null);
           setLoading(false);
@@ -122,6 +131,8 @@ export function useFleet(): FleetState {
       setMachines((cur) => applyEvent(cur, event));
       if (event.type === "predictions")
         setPredictions((cur) => mergePredictions(cur, event.items));
+      if (event.type === "anomalies")
+        setAssessments((cur) => mergeAssessments(cur, event.items));
       if (event.type === "readings") {
         for (const item of event.items) {
           const cur = historyRef.current.get(item.id) ?? [];
@@ -165,6 +176,7 @@ export function useFleet(): FleetState {
     limits,
     overview,
     predictions,
+    assessments,
     connection,
     loading,
     error,

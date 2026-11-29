@@ -1,10 +1,15 @@
 "use client";
 
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, BellRing } from "lucide-react";
 import type { RefObject } from "react";
 
 import { machineLabelKey, zoneLabelKey } from "@/components/twin/label-anchors";
-import type { Limit, MachineSummary, RiskLevel } from "@/lib/api";
+import type {
+  AnomalyAssessment,
+  Limit,
+  MachineSummary,
+  RiskLevel,
+} from "@/lib/api";
 import { RISK_COLOR, RISK_LABEL } from "@/lib/predictions";
 import { STATE_COLOR } from "@/lib/status";
 import { machineTint, type ViewMode, ZONES } from "@/lib/twin";
@@ -18,6 +23,7 @@ export function TwinLabels({
   machines,
   limits,
   risks,
+  anomalies,
   mode,
   selectedId,
   onSelect,
@@ -26,6 +32,7 @@ export function TwinLabels({
   machines: MachineSummary[];
   limits: Record<string, Partial<Record<string, Limit>>>;
   risks: Record<string, RiskLevel>;
+  anomalies: Record<string, AnomalyAssessment>;
   mode: ViewMode;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -39,7 +46,10 @@ export function TwinLabels({
 
   return (
     // @container: on narrow canvases (phones) zone names hide and machine tags shrink.
-    <div className="@container pointer-events-none absolute inset-0 overflow-hidden" aria-label="Machine labels">
+    <div
+      className="@container pointer-events-none absolute inset-0 overflow-hidden"
+      aria-label="Machine labels"
+    >
       {Object.values(ZONES)
         .filter((z) => z.id !== "unassigned")
         .map((z) => (
@@ -65,8 +75,15 @@ export function TwinLabels({
             data-machine-id={m.machine_id}
             data-backend-id={m.id}
             data-state={m.state}
-            data-tint={machineTint(mode, m, limits[m.id], risks[m.id])}
+            data-tint={machineTint(
+              mode,
+              m,
+              limits[m.id],
+              risks[m.id],
+              anomalies[m.id]?.status,
+            )}
             data-risk={risks[m.id] ?? "none"}
+            data-anomaly={anomalies[m.id]?.status ?? "none"}
             aria-pressed={selected}
             className={cn(
               base,
@@ -89,6 +106,12 @@ export function TwinLabels({
             <span aria-hidden className="hidden @max-xl:inline">
               {m.machine_id.split("-").pop()}
             </span>
+            {anomalies[m.id]?.alert && (
+              <BellRing
+                aria-hidden
+                className="size-3 text-[#d03b3b] @max-xl:size-2"
+              />
+            )}
             {(risks[m.id] === "elevated" || risks[m.id] === "high") && (
               <AlertTriangle
                 aria-hidden
@@ -99,6 +122,7 @@ export function TwinLabels({
             <span className="sr-only">
               {m.machine_id}, {m.state}
               {risks[m.id] ? `, ${RISK_LABEL[risks[m.id]].toLowerCase()}` : ""}
+              {anomalies[m.id]?.alert ? ", investigation alert" : ""}
             </span>
           </button>
         );

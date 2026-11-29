@@ -4,6 +4,7 @@ from app.api.v1.routes import (
     assets,
     dashboard,
     health,
+    intelligence,
     live,
     machines,
     predictions,
@@ -19,6 +20,7 @@ api_router.include_router(assets.router)
 api_router.include_router(sensors.router)
 api_router.include_router(machines.router)
 api_router.include_router(predictions.router)
+api_router.include_router(intelligence.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(simulator.router)
 api_router.include_router(live.router)

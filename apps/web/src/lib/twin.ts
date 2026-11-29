@@ -5,7 +5,15 @@
  *  - how live RPM maps to on-screen rotation.
  */
 
-import type { Limit, MachineState, MachineSummary, MachineType, RiskLevel } from "@/lib/api";
+import type {
+  Limit,
+  MachineState,
+  MachineSummary,
+  MachineType,
+  RiskLevel,
+  AnomalyStatus,
+} from "@/lib/api";
+import { STATUS_META } from "@/lib/anomalies";
 import { RISK_COLOR } from "@/lib/predictions";
 import { STATE_COLOR } from "@/lib/status";
 
@@ -25,12 +33,37 @@ export type Zone = {
  * automatically in its zone; an unknown type goes to the "unassigned" bay.
  */
 export const ZONES: Record<MachineType | "unassigned", Zone> = {
-  pump: { id: "pump", label: "Pumping station", center: [-9, -5], spacing: 4.5 },
-  compressor: { id: "compressor", label: "Compressor house", center: [0, -5], spacing: 4.5 },
-  fan: { id: "fan", label: "Cooling & ventilation", center: [9, -5], spacing: 4.5 },
+  pump: {
+    id: "pump",
+    label: "Pumping station",
+    center: [-9, -5],
+    spacing: 4.5,
+  },
+  compressor: {
+    id: "compressor",
+    label: "Compressor house",
+    center: [0, -5],
+    spacing: 4.5,
+  },
+  fan: {
+    id: "fan",
+    label: "Cooling & ventilation",
+    center: [9, -5],
+    spacing: 4.5,
+  },
   motor: { id: "motor", label: "Drive hall", center: [-4.5, 5], spacing: 4.5 },
-  gearbox: { id: "gearbox", label: "Process drives", center: [6, 5], spacing: 4.5 },
-  unassigned: { id: "unassigned", label: "Unassigned bay", center: [0, 13], spacing: 3.5 },
+  gearbox: {
+    id: "gearbox",
+    label: "Process drives",
+    center: [6, 5],
+    spacing: 4.5,
+  },
+  unassigned: {
+    id: "unassigned",
+    label: "Unassigned bay",
+    center: [0, 13],
+    spacing: 3.5,
+  },
 };
 
 export type Placement = { zone: Zone; position: [number, number, number] };
@@ -49,10 +82,15 @@ export function layoutMachines(
   }
   const placements = new Map<string, Placement>();
   for (const [zone, group] of byZone) {
-    const sorted = [...group].sort((a, b) => a.machine_id.localeCompare(b.machine_id));
+    const sorted = [...group].sort((a, b) =>
+      a.machine_id.localeCompare(b.machine_id),
+    );
     sorted.forEach((m, i) => {
       const offset = (i - (sorted.length - 1) / 2) * zone.spacing;
-      placements.set(m.id, { zone, position: [zone.center[0] + offset, 0, zone.center[1]] });
+      placements.set(m.id, {
+        zone,
+        position: [zone.center[0] + offset, 0, zone.center[1]],
+      });
     });
   }
   return placements;
@@ -69,7 +107,10 @@ export const MODEL_HEIGHT: Record<MachineType | "generic", number> = {
 };
 
 /** Default camera: an elevated view over the whole floor. */
-export const HOME_VIEW = { position: [0, 21, 25] as const, target: [0, 0, 0.5] as const };
+export const HOME_VIEW = {
+  position: [0, 21, 25] as const,
+  target: [0, 0, 0.5] as const,
+};
 
 /**
  * Home view for a canvas of the given aspect ratio (width / height). The floor is wide, so
@@ -83,14 +124,19 @@ export function homeView(aspect: number): {
   const scale = Math.max(1, 1.45 / Math.max(aspect, 0.1));
   const [px, py, pz] = HOME_VIEW.position;
   return {
-    position: [tx + (px - tx) * scale, ty + (py - ty) * scale, tz + (pz - tz) * scale],
+    position: [
+      tx + (px - tx) * scale,
+      ty + (py - ty) * scale,
+      tz + (pz - tz) * scale,
+    ],
     target: [tx, ty, tz],
   };
 }
 
 // --- colour mapping --------------------------------------------------------------------------
 
-export type ViewMode = "normal" | "temperature" | "vibration" | "health" | "risk";
+export type ViewMode =
+  "normal" | "temperature" | "vibration" | "health" | "risk" | "anomalies";
 
 export const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: "normal", label: "Normal" },
@@ -98,6 +144,7 @@ export const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: "vibration", label: "Vibration" },
   { id: "health", label: "Machine health" },
   { id: "risk", label: "Failure risk" },
+  { id: "anomalies", label: "Anomalies" },
 ];
 
 /** Where the warning limit sits on the 0..1 scale (the alarm limit is 1). */
@@ -109,7 +156,10 @@ export const WARN_POSITION = 2 / 3;
  * warning→alarm distance. Scale-free, so every machine reads the same way.
  * Returns null without a value or without both high limits.
  */
-export function limitRatio(value: number | null | undefined, limit: Limit | undefined) {
+export function limitRatio(
+  value: number | null | undefined,
+  limit: Limit | undefined,
+) {
   if (value === null || value === undefined || !limit) return null;
   const { warn_high: warn, alarm_high: alarm } = limit;
   if (warn === null || alarm === null || alarm <= warn) return null;
@@ -163,7 +213,11 @@ export function rampColor(t: number): string {
   const f = x - i;
   const a = hexToRgb(SEQUENTIAL_RAMP[i]);
   const b = hexToRgb(SEQUENTIAL_RAMP[i + 1]);
-  return rgbToHex([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]);
+  return rgbToHex([
+    a[0] + (b[0] - a[0]) * f,
+    a[1] + (b[1] - a[1]) * f,
+    a[2] + (b[2] - a[2]) * f,
+  ]);
 }
 
 /** Neutral machine finish used in the normal view and when a value is unavailable. */
@@ -176,11 +230,22 @@ export function machineTint(
   machine: Pick<MachineSummary, "state" | "latest">,
   limits: Partial<Record<string, Limit>> | undefined,
   risk?: RiskLevel | null,
+  anomaly?: AnomalyStatus | null,
 ): string {
-  if (mode === "normal") return machine.state === "offline" ? NO_DATA_BODY : NEUTRAL_BODY;
+  if (mode === "normal")
+    return machine.state === "offline" ? NO_DATA_BODY : NEUTRAL_BODY;
   if (mode === "health") return STATE_COLOR[machine.state];
   // Predicted failure risk; machines without a prediction (or offline) show no colour.
-  if (mode === "risk") return risk && machine.state !== "offline" ? RISK_COLOR[risk] : NO_DATA_BODY;
+  if (mode === "risk")
+    return risk && machine.state !== "offline"
+      ? RISK_COLOR[risk]
+      : NO_DATA_BODY;
+  // Anomaly status (known / unseen / uncertain); no assessment (or offline) shows no colour.
+  if (mode === "anomalies") {
+    return anomaly && machine.state !== "offline"
+      ? STATUS_META[anomaly].color
+      : NO_DATA_BODY;
+  }
   if (machine.state === "offline") return NO_DATA_BODY; // stale values are not shown as live
   const metric = mode === "temperature" ? "temperature_c" : "vibration_mm_s";
   const ratio = limitRatio(machine.latest?.metrics[metric], limits?.[metric]);
