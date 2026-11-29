@@ -136,3 +136,57 @@ async def test_dashboard_overview_is_computed_from_data(
     assert body["total_power_kw"] == 20
     assert body["ingest"]["stored"] == 2
     assert body["simulator"] is None
+
+
+async def test_latest_includes_simulator_health_when_present(
+    db_client: AsyncClient, fresh_runtime: TelemetryRuntime
+) -> None:
+    await register_test_fleet()
+    await _ingest(
+        fresh_runtime,
+        ("PMP-1", message(sim_health=0.83)),
+        ("FAN-1", message("FAN-1")),  # e.g. real hardware: no ground truth
+    )
+    machines = await _machines(db_client)
+    assert machines["PMP-1"]["latest"]["sim_health"] == 0.83
+    assert machines["FAN-1"]["latest"]["sim_health"] is None
+    latest = {m["machine_id"]: m for m in (await db_client.get("/api/v1/sensors/latest")).json()}
+    assert latest["PMP-1"]["sim_health"] == 0.83
+
+
+async def test_events_report_state_changes_and_offline_gaps(
+    db_client: AsyncClient, fresh_runtime: TelemetryRuntime
+) -> None:
+    await register_test_fleet()
+    t0 = datetime.now(UTC) - timedelta(minutes=10)
+    readings = [
+        message(at=t0, temperature_c=55),
+        message(at=t0 + timedelta(seconds=1), temperature_c=56),  # still normal: no event
+        message(at=t0 + timedelta(seconds=2), temperature_c=72),  # -> warning
+        message(at=t0 + timedelta(seconds=3), temperature_c=85),  # -> critical
+        # 60 s of silence (> stale threshold), then back, still critical
+        message(at=t0 + timedelta(seconds=63), temperature_c=85),
+        message(at=t0 + timedelta(seconds=64), temperature_c=55),  # -> normal
+    ]
+    await _ingest(fresh_runtime, *[("PMP-1", r) for r in readings])
+    pump = (await _machines(db_client))["PMP-1"]
+
+    resp = await db_client.get(f"/api/v1/machines/{pump['id']}/events")
+    assert resp.status_code == 200
+    events = [(e["kind"], e["from_state"], e["to_state"], e["duration_s"]) for e in resp.json()]
+    assert events == [  # newest first
+        ("state_change", "critical", "normal", None),
+        ("offline", "critical", "critical", 60.0),
+        ("state_change", "warning", "critical", None),
+        ("state_change", "normal", "warning", None),
+    ]
+
+    limited = (
+        await db_client.get(f"/api/v1/machines/{pump['id']}/events", params={"limit": 1})
+    ).json()
+    assert len(limited) == 1
+
+    fan = (await _machines(db_client))["FAN-1"]
+    assert (await db_client.get(f"/api/v1/machines/{fan['id']}/events")).json() == []
+    missing = "00000000-0000-0000-0000-000000000000"
+    assert (await db_client.get(f"/api/v1/machines/{missing}/events")).status_code == 404

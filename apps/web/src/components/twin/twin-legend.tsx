@@ -1,0 +1,124 @@
+import { STATE_ICON } from "@/components/telemetry/state-badge";
+import { MACHINE_STATES, type MachineState, type MachineSummary } from "@/lib/api";
+import { STATE_COLOR, STATE_LABEL } from "@/lib/status";
+import { METRIC_META } from "@/lib/telemetry";
+import {
+  NO_DATA_BODY,
+  SEQUENTIAL_RAMP,
+  valueAtRatio,
+  type ViewMode,
+  WARN_POSITION,
+} from "@/lib/twin";
+import type { Limit } from "@/lib/api";
+
+const STATE_HELP: Record<MachineState, string> = {
+  normal: "within limits",
+  degraded: "approaching a warning limit",
+  warning: "past a warning limit / sensor silent",
+  critical: "past an alarm limit",
+  offline: "no telemetry for 10 s",
+};
+
+function StateLegend({ counts }: { counts: Record<MachineState, number> }) {
+  return (
+    <ul className="space-y-1.5">
+      {MACHINE_STATES.map((s) => {
+        const Icon = STATE_ICON[s];
+        return (
+          <li key={s} className="flex items-center gap-2 text-xs">
+            <Icon className="size-3.5 shrink-0" style={{ color: STATE_COLOR[s] }} aria-hidden />
+            <span className="w-16 font-medium">{STATE_LABEL[s]}</span>
+            <span className="flex-1 truncate text-muted-foreground">{STATE_HELP[s]}</span>
+            <span className="font-mono tabular-nums text-muted-foreground">{counts[s]}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function fmt(v: number | null, digits: number) {
+  return v === null ? "—" : v.toFixed(digits);
+}
+
+function ScaleLegend({
+  metric,
+  selected,
+  limit,
+}: {
+  metric: "temperature_c" | "vibration_mm_s";
+  selected: MachineSummary | null;
+  limit: Limit | undefined;
+}) {
+  const meta = METRIC_META[metric];
+  const gradient = `linear-gradient(to right, ${SEQUENTIAL_RAMP.join(", ")})`;
+  const at = (r: number) => (limit ? valueAtRatio(r, limit) : null);
+  const digits = metric === "temperature_c" ? 0 : 1;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">
+        {meta.label}, relative to each machine&apos;s own limits
+      </p>
+      <div className="relative">
+        <div className="h-3 rounded-sm" style={{ background: gradient }} aria-hidden />
+        {/* Tick marks at the warning (2/3) and alarm (end) positions */}
+        <span className="absolute top-0 h-3 w-px bg-foreground/80" style={{ left: `${WARN_POSITION * 100}%` }} aria-hidden />
+      </div>
+      <div className="relative h-8 font-mono text-[10px] text-muted-foreground">
+        <span className="absolute left-0">low</span>
+        <span className="absolute -translate-x-1/2 text-center" style={{ left: `${WARN_POSITION * 100}%` }}>
+          warning
+          {selected && <span className="block text-foreground">{fmt(at(WARN_POSITION), digits)} {meta.unit}</span>}
+        </span>
+        <span className="absolute right-0 text-right">
+          alarm
+          {selected && <span className="block text-foreground">{fmt(at(1), digits)} {meta.unit}</span>}
+        </span>
+      </div>
+      <p className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="inline-block size-3 rounded-sm" style={{ background: NO_DATA_BODY }} aria-hidden />
+        no data / offline
+        {selected ? (
+          <span className="ml-auto font-mono">values for {selected.machine_id}</span>
+        ) : (
+          <span className="ml-auto">select a machine for its values</span>
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function TwinLegend({
+  mode,
+  machines,
+  selected,
+  selectedLimits,
+}: {
+  mode: ViewMode;
+  machines: MachineSummary[];
+  selected: MachineSummary | null;
+  selectedLimits: Partial<Record<string, Limit>> | undefined;
+}) {
+  const counts = Object.fromEntries(MACHINE_STATES.map((s) => [s, 0])) as Record<MachineState, number>;
+  for (const m of machines) counts[m.state] += 1;
+
+  return (
+    <section aria-label="Legend" className="space-y-3">
+      {(mode === "temperature" || mode === "vibration") && (
+        <ScaleLegend
+          metric={mode === "temperature" ? "temperature_c" : "vibration_mm_s"}
+          selected={selected}
+          limit={selectedLimits?.[mode === "temperature" ? "temperature_c" : "vibration_mm_s"]}
+        />
+      )}
+      <div>
+        {mode !== "health" && (
+          <p className="mb-1.5 text-[11px] text-muted-foreground">
+            Status beacons and floor rings
+          </p>
+        )}
+        <StateLegend counts={counts} />
+      </div>
+    </section>
+  );
+}

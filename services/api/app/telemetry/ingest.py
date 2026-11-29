@@ -294,6 +294,7 @@ class IngestService:
                         "factory_id": p.machine.factory_id,
                         "time": p.message.timestamp.isoformat(),
                         "metrics": _metrics(p.message),
+                        "sim_health": p.message.sim.health if p.message.sim else None,
                         "state": p.state.value,
                         "reasons": list(p.reasons),
                     }

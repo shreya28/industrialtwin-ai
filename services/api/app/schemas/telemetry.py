@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from industrialtwin_common.messages import Scenario, SimulatorStatus
 from pydantic import BaseModel, Field
@@ -22,6 +22,10 @@ class MetricValues(ORMModel):
 class LatestReading(BaseModel):
     time: datetime
     metrics: MetricValues
+    sim_health: float | None = Field(
+        default=None,
+        description="Simulator ground-truth health 0..1; null for real hardware",
+    )
 
 
 class LimitOut(BaseModel):
@@ -60,6 +64,7 @@ class LatestByMachine(BaseModel):
     state: MachineState
     time: datetime
     metrics: MetricValues
+    sim_health: float | None = None
 
 
 class ReadingPoint(MetricValues):
@@ -131,3 +136,18 @@ class SimulatorConfigureRequest(BaseModel):
 class ScenarioRequest(BaseModel):
     scenario: Scenario
     intensity: float = Field(default=1.0, gt=0, le=3)
+
+
+class MachineEvent(BaseModel):
+    """Something that happened to a machine, derived from its stored readings.
+
+    These are rule-based (state changes and reporting gaps), not ML-detected anomalies.
+    """
+
+    time: datetime = Field(description="When the new state started / reporting resumed")
+    kind: Literal["state_change", "offline"]
+    from_state: MachineState | None
+    to_state: MachineState | None
+    duration_s: float | None = Field(
+        default=None, description="For offline events: how long no telemetry arrived"
+    )

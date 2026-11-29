@@ -36,7 +36,7 @@ hardware replaces it later without changes downstream (same MQTT contract and me
                 │ REST snapshot + WebSocket events
                 ▼
 ┌──────────────────────────────┐        ┌───────────────────────────────┐
-│ Web dashboard (Built)        │        │ ML package (Planned, M3–M4)    │
+│ Web: 3D twin + dashboard     │        │ ML package (Planned, M4–M5)    │
 │ Mobile companion (Built,     │        │ PyTorch · scikit-learn ·       │
 │ health view only)            │        │ XGBoost · SHAP                 │
 └──────────────────────────────┘        └───────────────────────────────┘
@@ -185,6 +185,7 @@ migrations/              0001 assets & sensors · 0002 machine telemetry
 | GET | `/machines` | Machines with state, reasons and latest reading; filters `factory_id`, `machine_type`, `state` |
 | GET | `/machines/{id}` | Detail incl. operating limits per metric |
 | GET | `/machines/{id}/readings` | History `[start,end)` ≤ 7 days, raw or averaged with `bucket_s` (`date_bin`) |
+| GET | `/machines/{id}/events` | Recent state changes and offline gaps (gap > `MACHINE_STALE_AFTER_S`), derived with window functions over stored readings; newest first (M3) |
 | GET | `/dashboard/overview` | Fleet KPIs computed from stored states + latest readings, ingest counters |
 | GET | `/simulator/status` | Last simulator status |
 | POST | `/simulator/start`, `/stop`, `/configure` | Control (interval, time scale, enabled machines) |
@@ -192,7 +193,9 @@ migrations/              0001 assets & sensors · 0002 machine telemetry
 | WS | `/ws/live` | Live event stream |
 
 Conventions: lists return `{items,total,limit,offset}`; tags upper-case; PATCH rejects unknown
-fields; 404 / 409 / 422 as in milestone 1; deletes never cascade.
+fields; 404 / 409 / 422 as in milestone 1; deletes never cascade. Since M3, `latest` readings
+and WebSocket `readings` items include `sim_health` (simulator ground truth, null for real
+hardware).
 
 ## 6. Data model
 
@@ -211,8 +214,8 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `machine_states` | relational | **Built** (M2) | upserted per batch; `reasons` JSONB |
 | `readings_1m` | continuous aggregate | Planned | bucketed queries use `date_bin` for now |
 | retention policy | — | Planned | decide once data volumes are known |
-| `anomalies`, `model_versions` | relational | Planned (M3) | |
-| `maintenance_events` | relational | Planned (M4) | |
+| `anomalies`, `model_versions` | relational | Planned (M4) | |
+| `maintenance_events` | relational | Planned (M5) | |
 
 **Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
 carries the same seven metrics, so a wide row is compact, inserts as one row and feeds ML
@@ -222,7 +225,10 @@ feature windows directly. The narrow table remains for hardware with arbitrary c
 
 **Web** — dark industrial design tokens in `apps/web/src/app/globals.css`.
 
-- `/` overview: platform status, 3D pump-skid preview (geometry only), roadmap.
+- `/` overview: platform status, pump-skid preview, link to the twin, roadmap.
+- `/twin`: the interactive 3D digital twin (section 8).
+- `/machines/{id}`: one machine — live values, 30-minute trends for all seven metrics with
+  limit lines, recent events, operating limits.
 - `/monitoring`: six KPI cards (from `/dashboard/overview`, refetched at most every 2 s while
   events arrive), machine table with type/state filters, and six live single-metric charts for
   the selected machine with warning/alarm limit lines (10-minute history, then WebSocket points).
@@ -235,7 +241,56 @@ icon or label), crosshair tooltips, gaps shown for missing data.
 
 **Mobile** — field companion; currently shows live platform health.
 
-## 8. ML approach (Planned)
+## 8. 3D digital twin (milestone 3)
+
+```
+useFleet()  REST snapshot (machines, limits, KPIs) + /ws/live events; re-sync on reconnect
+   │ machines[] (state, latest metrics, sim_health)
+   ▼
+TwinView ── FactoryScene (React Three Fiber, client-only, inside an error boundary)
+   │          ├─ Building, Zones (static)
+   │          ├─ TwinMachine × N  model + MachineLook (materials) + beacon + rings
+   │          ├─ CameraControls (focus on selection, aspect-aware home view)
+   │          └─ LabelProjector  ── writes screen positions into ──┐
+   ├─ TwinLabels (DOM labels over the canvas)  ◄──────────────────┘
+   ├─ MachinePanel (values, sparklines, /machines/{id}/events)
+   └─ TwinLegend, mode selector, machine list, KPIs
+```
+
+**Mapping machines to 3D objects.** Every object is keyed by the backend asset id.
+`layoutMachines()` (`lib/twin.ts`) places machines deterministically from `(id, machine_type)`
+only: each type has a production zone; machines in a zone are sorted by `machine_id` and
+spaced along it. Live readings therefore never move or recreate objects. The model comes
+from `MODEL_BY_TYPE` by type; unknown types get a generic model in the "Unassigned bay".
+
+**Synchronisation.** Each `TwinMachine` turns the latest backend data into *targets* — body
+tint (by view mode), state colour, rotor speed from RPM, shake amplitude from vibration
+relative to limits — in an effect. A per-frame loop eases the scene towards them
+(`MachineLook.tick`), so changes are smooth (spin-up/run-down, colour fades) and a reading
+never re-creates geometry or materials. Materials are owned per machine and disposed on
+unmount; geometries are owned by R3F.
+
+**States and colour.** State uses the fixed status palette (beacon, floor ring, label dot,
+health view), never the data colour scale. Temperature and vibration views use a single-hue
+sequential blue scale anchored to each machine's limits: the warning limit sits at 2/3 and the
+alarm limit at 1 (`limitRatio()`), so machines with very different ranges read the same way;
+offline machines and missing values show a neutral "no data" grey rather than stale colour.
+
+**Labels.** Machine tags and zone names are ordinary DOM elements rendered by React over the
+canvas; `LabelProjector` projects their 3D anchors each frame and writes the transform
+directly (no React state per frame). This replaced drei's `<Html>`, whose per-label React
+roots left the first label empty after a re-mount (found during verification). On narrow
+canvases zone names hide and tags shrink to the machine number.
+
+**Performance.** One canvas for the page; static scenery is drawn once; shadows come from a
+single directional light; DPR is capped at 1.75; the label loop is O(labels) with no
+allocations. Verified at 60 fps in the browser pane with live updates arriving.
+
+**Adding a machine type:** backend `AssetType` (+ simulator if simulated) → a model in
+`components/twin/models.tsx` (`MODEL_BY_TYPE`, including its spin axis) → `MODEL_HEIGHT` and a
+zone in `ZONES` (`lib/twin.ts`).
+
+## 9. ML approach (Planned)
 
 1. **Anomaly detection** — Isolation Forest on engineered features; LSTM autoencoder on raw
    multivariate windows. `machine_readings.sim_scenario` provides labelled faults for evaluation.
@@ -244,7 +299,7 @@ icon or label), crosshair tooltips, gaps shown for missing data.
 3. **Self-learning loop** — operator verdicts feed scheduled retraining; new model versions are
    evaluated against the previous one before promotion.
 
-## 9. Security
+## 10. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -253,15 +308,15 @@ icon or label), crosshair tooltips, gaps shown for missing data.
   development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
   file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
 
-## 10. Roadmap
+## 11. Roadmap
 
 | Milestone | Scope |
 |---|---|
 | 0 — Foundation | ✅ Monorepo, apps booting, compose, CI, docs |
 | 1 — Domain + storage | ✅ Site/asset/sensor models, migration 0001, CRUD + readings API |
 | 2 — Telemetry | ✅ Simulator, MQTT ingestion, machine states, WebSocket stream, live dashboard, simulator control |
-| 3 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI |
-| 4 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
-| 5 — Twin binding | Telemetry drives the 3D model (colour, vibration, alerts) |
+| 3 — 3D digital twin | ✅ Factory floor, 10 machine models, live state/speed/temperature/vibration, view modes, machine pages |
+| 4 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI (and in the twin) |
+| 5 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
 | 6 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
 | 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |

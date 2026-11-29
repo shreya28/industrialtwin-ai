@@ -53,7 +53,7 @@ export type MachineSummary = {
   reasons: string[];
   state_since: string | null;
   last_reading_at: string | null;
-  latest: { time: string; metrics: Metrics } | null;
+  latest: { time: string; metrics: Metrics; sim_health?: number | null } | null;
 };
 
 export type MachineDetail = MachineSummary & {
@@ -62,6 +62,15 @@ export type MachineDetail = MachineSummary & {
   rated_power_kw: number | null;
   rated_speed_rpm: number | null;
   limits: Partial<Record<MetricKey, Limit>>;
+};
+
+/** Rule-based events derived from stored readings (not ML anomaly detection). */
+export type MachineEvent = {
+  time: string;
+  kind: "state_change" | "offline";
+  from_state: MachineState | null;
+  to_state: MachineState | null;
+  duration_s: number | null;
 };
 
 export type ReadingPoint = Metrics & { time: string; state: MachineState | null };
@@ -193,6 +202,8 @@ export const api = {
     get<Page<MachineSummary>>("/api/v1/machines?limit=100", signal),
   machine: (id: string, signal?: AbortSignal) =>
     get<MachineDetail>(`/api/v1/machines/${encodeURIComponent(id)}`, signal),
+  events: (id: string, signal?: AbortSignal) =>
+    get<MachineEvent[]>(`/api/v1/machines/${encodeURIComponent(id)}/events?limit=8`, signal),
   readings: (id: string, minutes: number, signal?: AbortSignal) => {
     const start = new Date(Date.now() - minutes * 60_000).toISOString();
     const params = new URLSearchParams({ start, limit: "5000" });

@@ -73,7 +73,9 @@ def summary(row: MachineRow) -> MachineSummary:
     latest = None
     if row.latest is not None:
         latest = LatestReading(
-            time=row.latest.time, metrics=MetricValues.model_validate(row.latest)
+            time=row.latest.time,
+            metrics=MetricValues.model_validate(row.latest),
+            sim_health=row.latest.sim_health,
         )
     return MachineSummary(
         id=row.asset.id,

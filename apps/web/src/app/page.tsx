@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BrainCircuit, Gauge, LayoutDashboard, Radio, Wrench } from "lucide-react";
+import { Boxes, BrainCircuit, Gauge, LayoutDashboard, Radio, Wrench } from "lucide-react";
 
 import { SystemStatus } from "@/components/dashboard/system-status";
 import { AppShell } from "@/components/layout/app-shell";
@@ -55,6 +55,12 @@ export default function OverviewPage() {
           Predictive maintenance, anomaly detection and adaptive operational optimisation for rotating
           equipment — driven by simulated sensor data today, real IoT hardware later.
         </p>
+        <Link
+          href="/twin"
+          className="mt-4 inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+        >
+          <Boxes className="size-4" aria-hidden /> Open the live digital twin
+        </Link>
       </section>
 
       <section className="grid gap-6 lg:grid-cols-[1fr_340px]">

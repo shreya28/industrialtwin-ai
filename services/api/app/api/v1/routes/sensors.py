@@ -69,6 +69,7 @@ async def latest_readings(
             state=r.effective_state,
             time=r.latest.time,
             metrics=MetricValues.model_validate(r.latest),
+            sim_health=r.latest.sim_health,
         )
         for r in rows
         if r.latest is not None
