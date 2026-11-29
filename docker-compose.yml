@@ -151,9 +151,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     volumes:
       - models:/models
-    command: >-
-      sh -c 'python -m industrialtwin_ml.train --database-url "$$DATABASE_URL" --out /models
-             --seed 42'
+    # One line on purpose: a more-indented continuation line in a folded YAML scalar keeps
+    # its newline, which would split the shell command.
+    command: ["sh", "-c", 'python -m industrialtwin_ml.train --database-url "$$DATABASE_URL" --out /models --seed 42']
     depends_on:
       db:
         condition: service_healthy
