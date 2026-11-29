@@ -1,0 +1,144 @@
+# IndustrialTwin AI — Architecture
+
+> Status legend: **Built** = exists and runs today · **Planned** = designed, not yet implemented.
+
+## 1. Purpose
+
+IndustrialTwin AI is a self-learning digital twin for industrial rotating equipment. It ingests
+sensor telemetry, mirrors each asset's state in a live 3D model, detects anomalies, predicts
+remaining useful life (RUL), explains its predictions, and adapts as operators give feedback.
+
+The system is software-first: a Python simulator stands in for physical sensors, and real IoT
+hardware replaces it later without changes downstream (same MQTT contract).
+
+## 2. System context
+
+```
+                ┌──────────────────────┐
+                │  Sensor simulator    │  (Planned)  ── later: real IoT gateways
+                │  Python + paho-mqtt  │
+                └──────────┬───────────┘
+                           │ MQTT  plant/{site}/{asset}/telemetry
+                           ▼
+                ┌──────────────────────┐
+                │ Eclipse Mosquitto    │  (Built: compose service)
+                └──────────┬───────────┘
+                           │ subscribe
+                           ▼
+┌──────────────┐   ┌──────────────────────────────┐   ┌───────────────────────┐
+│ Web (Next.js)│◄──┤  API service (FastAPI)       ├──►│ PostgreSQL+TimescaleDB│
+│ Mobile (Expo)│   │  REST + WebSocket (planned)  │   │ (Built: compose)      │
+└──────────────┘   │  ingestion worker (planned)  ├──►│ Redis (Built: compose)│
+                   │  inference (planned)         │   └───────────────────────┘
+                   └──────────────┬───────────────┘
+                                  │ loads exported artefacts
+                                  ▼
+                   ┌──────────────────────────────┐
+                   │ ML package (planned)         │
+                   │ PyTorch · scikit-learn ·     │
+                   │ XGBoost · SHAP               │
+                   └──────────────────────────────┘
+```
+
+## 3. Repository layout
+
+| Path | What | Status |
+|---|---|---|
+| `apps/web` | Next.js 16 (App Router), React 19, TypeScript strict, Tailwind v4, shadcn/ui, React Three Fiber | Built (foundation) |
+| `apps/mobile` | Expo SDK 58, React Native, Expo Router, TypeScript strict | Built (foundation) |
+| `services/api` | FastAPI, SQLAlchemy 2 (async), Pydantic v2, Alembic, Redis client | Built (foundation) |
+| `services/simulator` | MQTT sensor simulator | Planned |
+| `ml` | Training/evaluation package | Planned |
+| `infra` | Mosquitto config, Postgres init SQL | Built |
+| `docker-compose.yml` | db, redis, mqtt, api | Built (not yet run — see README) |
+| `.github/workflows/ci.yml` | Lint, types, tests, builds | Built |
+
+**Why not npm workspaces?** Next.js and Expo pin different React/React Native toolchains;
+hoisting them into one `node_modules` causes subtle version conflicts. Each app owns its
+dependencies; the root `package.json` is only a task runner.
+
+## 4. Backend (`services/api`)
+
+```
+app/
+  main.py              create_app(): CORS, lifespan, router mounting
+  core/config.py       pydantic-settings; every secret/URL from environment
+  core/logging.py
+  db/base.py           DeclarativeBase with deterministic constraint naming
+  db/session.py        lazy async engine (API boots even if DB is down)
+  models/              ORM models (empty)
+  schemas/             Pydantic I/O models
+  api/v1/router.py     versioned router
+  api/v1/routes/       one module per resource
+migrations/            Alembic (async template), URL from DATABASE_URL
+```
+
+**Built endpoints**
+
+| Method | Path | Behaviour |
+|---|---|---|
+| GET | `/healthz` | Liveness only (`{"status":"alive"}`) |
+| GET | `/api/v1/health` | Probes PostgreSQL (`SELECT 1`) and Redis (`PING`) with timeouts; returns `ok` or `degraded` with per-dependency latency/error class |
+| GET | `/docs` | OpenAPI UI (disabled when `ENVIRONMENT=production`) |
+
+**Design decisions**
+
+- *Lazy engine.* Dependencies are probed, not assumed; the UI shows real state.
+- *Async throughout* (asyncpg, redis.asyncio) — ingestion will be I/O-bound.
+- *Strict typing:* `mypy --strict`, Ruff with security (`S`) and async (`ASYNC`) rules.
+
+## 5. Data model (Planned — milestone 1)
+
+| Table | Kind | Notes |
+|---|---|---|
+| `sites`, `assets`, `sensors` | relational | asset hierarchy, sensor metadata, units, thresholds |
+| `sensor_readings` | Timescale hypertable | `(time, sensor_id, value)`, compression after 7 days, retention policy |
+| `readings_1m` | continuous aggregate | min/max/avg per minute for dashboards |
+| `anomalies` | relational | detector, score, window, SHAP top features, operator verdict |
+| `maintenance_events` | relational | work orders, failures — ground truth for RUL |
+| `model_versions` | relational | artefact URI, metrics, training data window |
+
+## 6. Frontend
+
+**Web** — dark industrial design system defined as CSS tokens in
+`apps/web/src/app/globals.css` (deep navy surfaces, blue primary, cyan accent, Geist / Geist Mono).
+shadcn/ui components consume the tokens. The 3D twin (`components/twin/`) is a client-only R3F
+canvas loaded with `next/dynamic({ ssr: false })`.
+
+**Mobile** — field companion (alerts, asset health). Palette mirrored in
+`apps/mobile/src/constants/theme.ts`.
+
+Both clients talk only to the API; the API base URL is a public build-time variable
+(`NEXT_PUBLIC_API_URL`, `EXPO_PUBLIC_API_URL`) and never carries secrets.
+
+## 7. ML approach (Planned)
+
+1. **Anomaly detection** — Isolation Forest on engineered features (baseline, explainable);
+   LSTM autoencoder on raw multivariate windows (reconstruction error as score).
+2. **Predictive maintenance** — XGBoost regressor for RUL on rolling-window features; SHAP
+   values stored per prediction and shown in the UI.
+3. **Self-learning loop** — operator confirms/rejects anomalies → labels feed scheduled
+   retraining → new model version is evaluated against the previous one before promotion.
+
+## 8. Security
+
+- No secrets in code or compose files; `.env` is git-ignored, `.env.example` holds placeholders.
+- API container runs as a non-root user.
+- CORS origins are an explicit allow-list from configuration.
+- Mosquitto allows anonymous access **for local development only** — must be locked down
+  (password file, ACLs, TLS) before any shared deployment.
+- Not yet built: authentication/authorisation (planned: JWT with role-based access for
+  operator / engineer / admin).
+
+## 9. Roadmap
+
+| Milestone | Scope |
+|---|---|
+| 0 — Foundation | ✅ This commit: monorepo, three apps booting, compose, CI, docs |
+| 1 — Domain + storage | Asset/sensor models, Alembic migrations, Timescale hypertable, CRUD API |
+| 2 — Telemetry | MQTT simulator, ingestion worker, WebSocket live stream, web charts |
+| 3 — Anomaly detection | Feature pipeline, Isolation Forest + LSTM AE, anomaly API/UI |
+| 4 — Predictive maintenance | RUL model, SHAP explanations, maintenance views |
+| 5 — Twin binding | Sensor values drive 3D model state (colour, vibration, alerts) |
+| 6 — Auth + mobile alerts | JWT/RBAC, push notifications |
+| 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |

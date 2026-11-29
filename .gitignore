@@ -1,0 +1,62 @@
+# --- Secrets & local env ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# --- Node / Next.js / Expo ---
+node_modules/
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+.expo/
+web-build/
+expo-env.d.ts
+npm-debug.log*
+.vercel
+
+# --- Native builds (Expo prebuild output) ---
+/apps/mobile/ios/
+/apps/mobile/android/
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- ML artefacts & data (track with DVC/object storage, not git) ---
+ml/data/raw/
+ml/data/processed/
+ml/artifacts/
+mlruns/
+*.pt
+*.pth
+*.onnx
+*.joblib
+*.pkl
+.ipynb_checkpoints/
+
+# --- Local Claude Code settings ---
+.claude/settings.local.json
