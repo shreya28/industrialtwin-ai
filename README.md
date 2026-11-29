@@ -2,68 +2,113 @@
 
 **Self-learning industrial digital twin for predictive maintenance, anomaly detection and adaptive operational optimisation.**
 
-IndustrialTwin AI mirrors rotating industrial equipment (pumps, motors, compressors) as a live
-3D digital twin, learns each asset's normal behaviour from sensor telemetry, flags anomalies,
-predicts remaining useful life, and explains every prediction. It is software-first: simulated
-sensor data today, real IoT hardware later over the same MQTT contract.
+IndustrialTwin AI mirrors rotating industrial equipment (pumps, motors, compressors, fans,
+gearboxes) as a live digital twin, learns each machine's normal behaviour from sensor telemetry,
+flags anomalies, predicts remaining useful life, and explains every prediction. It is
+software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 1 — asset & sensor data model.** The apps run and talk to each
-> other, and the API manages sites, assets and sensors in PostgreSQL/TimescaleDB. Telemetry
-> ingestion, the simulator and the ML layers are designed but not yet built. See
-> [Roadmap](#roadmap) — nothing below is described as working unless it is.
+> **Current stage: Milestone 2 — real-time IoT simulation and monitoring.** Ten simulated
+> machines publish correlated sensor data over MQTT; the API validates and stores every reading
+> in PostgreSQL/TimescaleDB, evaluates machine states and streams updates over WebSockets to a
+> live dashboard with simulator controls. Anomaly detection and predictive maintenance (ML) are
+> next. Nothing below is described as working unless it has been tested — see
+> [docs/MILESTONES.md](docs/MILESTONES.md) for the verification record.
 
 ## Tech stack
 
 | Layer | Technology |
 |---|---|
-| Web | Next.js 16 · React 19 · TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Three.js · React Three Fiber |
+| Web | Next.js 16 · React 19 · TypeScript (strict) · Tailwind CSS v4 · shadcn/ui · Recharts · React Three Fiber |
 | Mobile | Expo SDK 58 · React Native · Expo Router · TypeScript (strict) |
-| API | Python 3.13 · FastAPI · SQLAlchemy 2 (async) · Pydantic v2 · Alembic |
+| API | Python 3.13 · FastAPI · SQLAlchemy 2 (async) · Pydantic v2 · Alembic · WebSockets |
 | Data | PostgreSQL 17 + TimescaleDB · Redis |
-| IoT | MQTT · Eclipse Mosquitto · Python simulator *(planned)* |
-| ML | PyTorch · scikit-learn · XGBoost · SHAP *(planned)* |
-| DevOps | Docker Compose · GitHub Actions |
+| IoT | MQTT 3.1.1 · Eclipse Mosquitto · aiomqtt · Python machine simulator |
+| ML | PyTorch · scikit-learn · XGBoost · SHAP *(planned — milestones 3–4)* |
+| DevOps | Docker Compose · GitHub Actions (unit, integration and full-stack e2e) |
+
+## How it works
+
+```
+ simulator (10 machines)                       web dashboard / mobile
+   physics model + fault scenarios                  ▲  REST snapshot
+        │ MQTT QoS 1                                 │  + WebSocket live events
+        ▼ industrialtwin/{factory}/{machine}/telemetry
+   Mosquitto ──────────────────────────────►  API (FastAPI)
+        ▲ simulator/command · simulator/status   ├─ validate → evaluate state → batch insert
+        └─────────────────────────────────────── ├─ machine_readings (TimescaleDB hypertable)
+                                                 ├─ machine_states, offline watchdog
+                                                 └─ /ws/live fan-out
+```
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository structure
 
 ```
 industrialtwin-ai/
 ├── apps/
-│   ├── web/                 # Next.js dashboard + 3D twin
-│   └── mobile/              # Expo field companion app
+│   ├── web/                       # Next.js dashboard: overview, monitoring, simulator control
+│   └── mobile/                    # Expo field companion app
 ├── services/
-│   ├── api/                 # FastAPI service
-│   └── simulator/           # MQTT sensor simulator (planned)
-├── ml/                      # training & evaluation package (planned)
-├── infra/
-│   ├── mosquitto/           # broker config (dev)
-│   └── postgres/init/       # enables TimescaleDB on first boot
-├── docs/ARCHITECTURE.md     # system design
-├── docker-compose.yml       # db, redis, mqtt, api
-├── .env.example             # compose variables (copy to .env)
-└── .github/workflows/ci.yml
+│   ├── api/                       # FastAPI: REST, MQTT ingestion, WebSocket stream
+│   └── simulator/                 # MQTT machine simulator + fleet.json (10 machines)
+├── libs/python/industrialtwin-common/   # shared MQTT service, topics, message schemas
+├── ml/                            # training & evaluation package (planned)
+├── infra/                         # Mosquitto config, Postgres init SQL
+├── scripts/e2e_smoke.sh           # full-stack end-to-end test (Docker)
+├── docs/                          # ARCHITECTURE.md, MILESTONES.md
+└── docker-compose.yml             # db, redis, mqtt, api-init, api, simulator, web
 ```
 
-## Prerequisites
+## Quick start — everything in Docker
 
-- Node.js ≥ 20 (developed on 24) and npm
-- Python ≥ 3.12 (developed on 3.13)
-- Docker Desktop (for PostgreSQL, Redis, Mosquitto) — optional for UI-only work
-- For the mobile app on a phone: the Expo Go app, or Xcode / Android Studio for simulators
+Requires Docker Desktop.
 
-## Quick start
+```bash
+cp .env.example .env
+```
 
-### 1. Install dependencies
+Edit `.env` and replace `change-me` (the database password). Then:
+
+```bash
+docker compose up -d --build
+```
+
+This starts TimescaleDB, Redis and Mosquitto, applies migrations and registers the 10-machine
+fleet (`api-init`), then starts the API, the simulator and the web app.
+
+| What | Where |
+|---|---|
+| Live monitoring dashboard | http://localhost:3000/monitoring |
+| Simulator control panel | http://localhost:3000/simulator |
+| API docs (OpenAPI) | http://localhost:8000/docs |
+| API health (postgres, redis, mqtt) | http://localhost:8000/api/v1/health |
+
+Verify the whole pipeline automatically (the same script CI runs):
+
+```bash
+scripts/e2e_smoke.sh
+```
+
+Stop everything (add `-v` to also delete the data volumes):
+
+```bash
+docker compose down
+```
+
+## Quick start — local processes (no Docker)
+
+Useful for development. You need PostgreSQL (e.g. [Postgres.app](https://postgresapp.com); TimescaleDB
+optional) and an MQTT broker on port 1883 — Mosquitto, or the pure-Python
+[amqtt](https://pypi.org/project/amqtt/) broker if you can't install Mosquitto (dev only, see notes).
+
+**1. Install** (creates the Python virtualenvs and installs the shared library):
 
 ```bash
 npm run install:all
 ```
 
-### 2. Configure environment
-
-```bash
-cp .env.example .env
-```
+**2. Configure** — copy the templates and point `DATABASE_URL` at your PostgreSQL:
 
 ```bash
 cp services/api/.env.example services/api/.env
@@ -73,59 +118,63 @@ cp services/api/.env.example services/api/.env
 cp apps/web/.env.example apps/web/.env.local
 ```
 
-```bash
-cp apps/mobile/.env.example apps/mobile/.env.local
-```
-
-Replace every `change-me` value. `.env*` files are git-ignored.
-
-### 3. Start infrastructure (Docker)
+**3. Create the schema and register the fleet** (both idempotent):
 
 ```bash
-npm run infra:up
-```
-
-### 4. Create the schema and (optionally) sample data
-
-```bash
-cd services/api && .venv/bin/alembic upgrade head
+npm run db:migrate
 ```
 
 ```bash
-cd services/api && .venv/bin/python -m app.scripts.seed
+npm run fleet:register
 ```
 
-The seed loads a fictional demo site with one pump, one motor and seven sensors — sample
-configuration only, no readings.
+**4. Run each in its own terminal** — broker first:
 
-No Docker? A local PostgreSQL works too (e.g. Postgres.app): point `DATABASE_URL` in
-`services/api/.env` at it. TimescaleDB is optional; without it readings use a plain table.
-
-### 5. Run the apps (separate terminals)
+```bash
+npm run dev:broker
+```
 
 ```bash
 npm run dev:api
 ```
 
 ```bash
-npm run dev:web
+npm run dev:sim
 ```
 
 ```bash
-npm run dev:mobile
+npm run dev:web
 ```
 
-| App | URL |
-|---|---|
-| Web dashboard | http://localhost:3000 |
-| API docs (OpenAPI) | http://localhost:8000/docs |
-| API health | http://localhost:8000/api/v1/health |
-| Mobile | Expo dev server — press `w` (web), `i` (iOS sim), `a` (Android), or scan the QR with Expo Go |
+Then open http://localhost:3000/monitoring. If the broker or API restarts, the simulator, API
+and dashboard reconnect automatically.
 
-Without Docker running, the API still starts and the dashboards report PostgreSQL and Redis as
-**unavailable** — that is the health check working, not a bug.
+## The simulator
 
-Alternatively run the whole backend in containers: `docker compose up -d --build`.
+Ten machines in [`services/simulator/fleet.json`](services/simulator/fleet.json) — two each of
+pump, motor, compressor, fan and gearbox, with different ratings, speed control (VFD or fixed),
+starting health and operating limits. Readings come from a physics model, not random numbers:
+utilisation drives speed (VFD), speed drives power (affinity laws for pumps and fans), power
+drives current and — through a thermal lag — temperature; vibration grows with speed² and with
+degradation. Operating limits were calibrated from simulated healthy running.
+
+| Scenario | Behaviour | Typical outcome |
+|---|---|---|
+| `overheating` | cooling fails over ~15 min | temperature → warning → critical |
+| `bearing_wear` | vibration grows over ~30 min, friction heat | vibration critical |
+| `pressure_drop` | sudden leak / loss of prime (15 s); pumps cavitate | pressure critical, power drops |
+| `power_surge` | electrical load nearly doubles over ~2 min | current/power/temperature high |
+| `comm_failure` | machine stops publishing | OFFLINE after 10 s |
+| `degradation` | health declines over ~1 h; everything drifts | vibration/temperature rise |
+| `sensor_disconnect` | one sensor reports no value | WARNING (no data) |
+
+Control it from the dashboard or the API (`/api/v1/simulator/*`). Commands go over MQTT and the
+API only returns success once the simulator has acknowledged them.
+
+**Machine states** (evaluated by the API against each machine's limits): `normal`,
+`degraded` (in the last quarter of the band before a warning limit), `warning` (past a warning
+limit, or a sensor stopped reporting), `critical` (past an alarm limit), `offline` (no telemetry
+for 10 s).
 
 ## Quality checks
 
@@ -133,20 +182,10 @@ Alternatively run the whole backend in containers: `docker compose up -d --build
 npm run check
 ```
 
-Runs, per app: Ruff lint + format, mypy `--strict`, pytest (API); ESLint + `tsc` (web, mobile).
-CI runs the same plus `next build` and a Docker image build.
-
-## What works today
-
-- API boots with env-driven config; `/api/v1/health` probes PostgreSQL and Redis for real.
-- Sites → assets → sensors data model with CRUD endpoints, filtering, pagination and
-  integrity rules (unique tags, threshold ordering, no cascading deletes); a read endpoint for
-  a sensor's raw readings. Readings are stored in a TimescaleDB hypertable when available.
-  See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#4-backend-servicesapi) for the endpoint list.
-- Web dashboard: dark industrial UI, live platform-status card, interactive 3D pump-skid model
-  (geometry only — not yet bound to telemetry).
-- Mobile app: dark-themed overview with the same live platform status.
-- Docker Compose for TimescaleDB, Redis, Mosquitto and the API; CI workflow.
+Runs lint (Ruff/ESLint), strict type checks (mypy `--strict`/`tsc`) and tests for every package.
+Database tests need a disposable database — see [services/api/README.md](services/api/README.md).
+CI additionally runs the API tests against TimescaleDB, builds the web app, and runs
+`scripts/e2e_smoke.sh` against the full Docker Compose stack.
 
 ## Roadmap
 
@@ -154,19 +193,21 @@ CI runs the same plus `next build` and a Docker image build.
 |---|---|---|
 | 0 | Foundation — monorepo, apps boot, compose, CI, docs | ✅ Done |
 | 1 | Asset/sensor domain model, migrations, Timescale hypertable, CRUD API | ✅ Done |
-| 2 | MQTT simulator, ingestion worker, live WebSocket stream, charts | Next |
-| 3 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Planned |
+| 2 | MQTT simulator, ingestion, machine states, WebSocket stream, live dashboard, simulator control | ✅ Done |
+| 3 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Next |
 | 4 | RUL prediction (XGBoost) with SHAP explanations | Planned |
 | 5 | Bind live telemetry to the 3D twin | Planned |
 | 6 | Auth (JWT/RBAC) and mobile push alerts | Planned |
 | 7 | Real IoT hardware over the same MQTT contract | Planned |
 
-Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
 ## Security notes
 
 - No credentials are committed; all configuration is via environment variables.
-- The Mosquitto config allows anonymous connections **for local development only**.
-- Authentication is not implemented yet (milestone 6). The API's create/update/delete
-  endpoints are open to anyone who can reach it — keep it on localhost; do not expose this
-  stack publicly.
+- **No authentication yet (milestone 6).** The REST write endpoints, the simulator controls and
+  the WebSocket stream are open to anyone who can reach the API, and Mosquitto accepts
+  anonymous clients. This is a local development setup — do not expose it publicly.
+- Telemetry from unregistered machines is rejected, never auto-registered.
+- `amqtt` is only suggested as a local stand-in broker. It does not keep sessions for anonymous
+  clients (so readings published during an API restart are lost, unlike with Mosquitto) and it
+  can deliver retained messages to non-matching wildcard subscriptions. Use Mosquitto for
+  anything beyond quick local runs.

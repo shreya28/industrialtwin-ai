@@ -32,11 +32,16 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
-async def get_session() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency yielding a request-scoped session."""
+def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    """Session factory for code outside request handlers (background tasks, scripts)."""
     get_engine()
     assert _sessionmaker is not None
-    async with _sessionmaker() as session:
+    return _sessionmaker
+
+
+async def get_session() -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency yielding a request-scoped session."""
+    async with get_sessionmaker()() as session:
         yield session
 
 

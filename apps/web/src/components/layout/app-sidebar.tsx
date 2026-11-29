@@ -5,13 +5,14 @@ import {
   BrainCircuit,
   Gauge,
   LayoutDashboard,
+  SlidersHorizontal,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-type NavItem = {
+export type NavItem = {
   label: string;
   href: string;
   icon: LucideIcon;
@@ -19,10 +20,11 @@ type NavItem = {
   available: boolean;
 };
 
-const NAV: NavItem[] = [
+export const NAV: NavItem[] = [
   { label: "Overview", href: "/", icon: LayoutDashboard, available: true },
+  { label: "Monitoring", href: "/monitoring", icon: Activity, available: true },
+  { label: "Simulator", href: "/simulator", icon: SlidersHorizontal, available: true },
   { label: "Digital Twin", href: "/twin", icon: Boxes, available: false },
-  { label: "Telemetry", href: "/telemetry", icon: Activity, available: false },
   { label: "Anomalies", href: "/anomalies", icon: Gauge, available: false },
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
   { label: "Models", href: "/models", icon: BrainCircuit, available: false },
@@ -79,7 +81,7 @@ export function AppSidebar({ activeHref }: { activeHref: string }) {
 
       <div className="border-t border-sidebar-border p-4">
         <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Build</p>
-        <p className="font-mono text-xs text-sidebar-foreground/80">v0.1.0 · foundation</p>
+        <p className="font-mono text-xs text-sidebar-foreground/80">v0.2.0 · live telemetry</p>
       </div>
     </aside>
   );

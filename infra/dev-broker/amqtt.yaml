@@ -1,0 +1,11 @@
+# Local stand-in MQTT broker (pure Python, `npm run dev:broker`) for machines without
+# Mosquitto or Docker. DEVELOPMENT ONLY: localhost, anonymous access.
+# Known differences from Mosquitto: no persistent sessions for anonymous clients, and retained
+# messages can reach non-matching wildcard subscriptions. Docker Compose and CI use Mosquitto.
+listeners:
+  default:
+    type: tcp
+    bind: 127.0.0.1:1883
+plugins:
+  amqtt.plugins.authentication.AnonymousAuthPlugin:
+    allow_anonymous: true

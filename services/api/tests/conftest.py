@@ -22,17 +22,21 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL or "postgresql+asyncpg://test:tes
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:1/0")
 os.environ["ENVIRONMENT"] = "test"
 os.environ.setdefault("DEPENDENCY_TIMEOUT_SECONDS", "0.5")
+# Tests drive the telemetry pipeline directly; MQTT tests start their own broker.
+os.environ["MQTT_ENABLED"] = "false"
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
+from app.core.config import get_settings  # noqa: E402
 from app.db.session import dispose_engine, get_engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
-TABLES = "sensor_readings, sensors, assets, sites"
+TABLES = "machine_states, machine_readings, sensor_readings, sensors, assets, sites"
 
 
 @pytest.fixture(scope="session")
@@ -47,6 +51,14 @@ def migrated_db() -> Iterator[None]:
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     yield
+
+
+@pytest.fixture(autouse=True)
+def fresh_runtime() -> Iterator[TelemetryRuntime]:
+    """Each test gets its own telemetry runtime (in-memory states, counters, hub)."""
+    runtime = TelemetryRuntime(get_settings())
+    app.state.telemetry = runtime
+    yield runtime
 
 
 @pytest.fixture

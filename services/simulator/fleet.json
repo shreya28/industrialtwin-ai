@@ -1,0 +1,495 @@
+{
+  "factory_id": "PLANT-A",
+  "factory_name": "Plant A (simulated)",
+  "timezone": "Asia/Kolkata",
+  "machines": [
+    {
+      "machine_id": "PMP-101",
+      "name": "Cooling water pump 1",
+      "machine_type": "pump",
+      "manufacturer": "Sample Pumps Co.",
+      "model": "CP-80",
+      "rated_power_kw": 15,
+      "rated_rpm": 2950,
+      "rated_pressure_bar": 4.5,
+      "speed_control": "vfd",
+      "utilization_target": 72,
+      "ambient_c": 32,
+      "full_load_temp_rise_c": 38,
+      "thermal_time_constant_s": 240,
+      "base_vibration_mm_s": 1.6,
+      "initial_health": 0.97,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 71.5,
+          "alarm_high": 81.5
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.51,
+          "alarm_high": 3.77
+        },
+        "pressure_bar": {
+          "alarm_low": 1.73,
+          "warn_low": 2.3,
+          "warn_high": 5.07,
+          "alarm_high": 5.7
+        },
+        "current_a": {
+          "warn_high": 31.1,
+          "alarm_high": 34.9
+        },
+        "power_kw": {
+          "warn_high": 18.5,
+          "alarm_high": 20.7
+        },
+        "rpm": {
+          "alarm_low": 1610.0,
+          "warn_low": 1960.0,
+          "warn_high": 3080.0,
+          "alarm_high": 3270.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "PMP-102",
+      "name": "Boiler feed pump",
+      "machine_type": "pump",
+      "manufacturer": "Sample Pumps Co.",
+      "model": "BF-125",
+      "rated_power_kw": 22,
+      "rated_rpm": 1480,
+      "rated_pressure_bar": 6.0,
+      "speed_control": "fixed",
+      "utilization_target": 80,
+      "ambient_c": 34,
+      "full_load_temp_rise_c": 40,
+      "thermal_time_constant_s": 300,
+      "base_vibration_mm_s": 1.9,
+      "initial_health": 0.84,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 80.8,
+          "alarm_high": 90.8
+        },
+        "vibration_mm_s": {
+          "warn_high": 3.45,
+          "alarm_high": 5.18
+        },
+        "pressure_bar": {
+          "alarm_low": 3.51,
+          "warn_low": 4.68,
+          "warn_high": 7.41,
+          "alarm_high": 8.34
+        },
+        "current_a": {
+          "warn_high": 49.2,
+          "alarm_high": 55.1
+        },
+        "power_kw": {
+          "warn_high": 29.3,
+          "alarm_high": 32.9
+        },
+        "rpm": {
+          "alarm_low": 1020.0,
+          "warn_low": 1240.0,
+          "warn_high": 1590.0,
+          "alarm_high": 1700.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "MTR-201",
+      "name": "Conveyor drive motor",
+      "machine_type": "motor",
+      "manufacturer": "Sample Motors Ltd.",
+      "model": "IM-200L",
+      "rated_power_kw": 30,
+      "rated_rpm": 1475,
+      "rated_pressure_bar": 1.8,
+      "speed_control": "fixed",
+      "utilization_target": 65,
+      "ambient_c": 30,
+      "full_load_temp_rise_c": 55,
+      "thermal_time_constant_s": 600,
+      "base_vibration_mm_s": 1.2,
+      "initial_health": 0.95,
+      "efficiency": 0.93,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 81.4,
+          "alarm_high": 91.4
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.19,
+          "alarm_high": 3.28
+        },
+        "pressure_bar": {
+          "alarm_low": 1.06,
+          "warn_low": 1.42,
+          "warn_high": 2.18,
+          "alarm_high": 2.45
+        },
+        "current_a": {
+          "warn_high": 60.1,
+          "alarm_high": 67.3
+        },
+        "power_kw": {
+          "warn_high": 35.8,
+          "alarm_high": 40.1
+        },
+        "rpm": {
+          "alarm_low": 1020.0,
+          "warn_low": 1240.0,
+          "warn_high": 1590.0,
+          "alarm_high": 1690.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "MTR-202",
+      "name": "Mill main motor",
+      "machine_type": "motor",
+      "manufacturer": "Sample Motors Ltd.",
+      "model": "IM-315M",
+      "rated_power_kw": 75,
+      "rated_rpm": 990,
+      "rated_pressure_bar": 2.0,
+      "speed_control": "vfd",
+      "utilization_target": 70,
+      "ambient_c": 31,
+      "full_load_temp_rise_c": 60,
+      "thermal_time_constant_s": 900,
+      "base_vibration_mm_s": 1.8,
+      "initial_health": 0.92,
+      "efficiency": 0.95,
+      "power_factor": 0.88,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 82.8,
+          "alarm_high": 92.8
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.78,
+          "alarm_high": 4.16
+        },
+        "pressure_bar": {
+          "alarm_low": 1.15,
+          "warn_low": 1.53,
+          "warn_high": 2.39,
+          "alarm_high": 2.69
+        },
+        "current_a": {
+          "warn_high": 145.0,
+          "alarm_high": 162.0
+        },
+        "power_kw": {
+          "warn_high": 88.2,
+          "alarm_high": 98.8
+        },
+        "rpm": {
+          "alarm_low": 536.0,
+          "warn_low": 650.0,
+          "warn_high": 1020.0,
+          "alarm_high": 1090.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "CMP-301",
+      "name": "Plant air compressor 1",
+      "machine_type": "compressor",
+      "manufacturer": "Sample Air Systems",
+      "model": "SC-55",
+      "rated_power_kw": 55,
+      "rated_rpm": 2980,
+      "rated_pressure_bar": 7.5,
+      "speed_control": "fixed",
+      "utilization_target": 62,
+      "utilization_volatility": 12,
+      "ambient_c": 33,
+      "full_load_temp_rise_c": 50,
+      "thermal_time_constant_s": 420,
+      "base_vibration_mm_s": 2.2,
+      "initial_health": 0.96,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 81.9,
+          "alarm_high": 91.9
+        },
+        "vibration_mm_s": {
+          "warn_high": 4.01,
+          "alarm_high": 6.01
+        },
+        "pressure_bar": {
+          "alarm_low": 4.23,
+          "warn_low": 5.64,
+          "warn_high": 8.96,
+          "alarm_high": 10.1
+        },
+        "current_a": {
+          "warn_high": 118.0,
+          "alarm_high": 133.0
+        },
+        "power_kw": {
+          "warn_high": 70.5,
+          "alarm_high": 79.0
+        },
+        "rpm": {
+          "alarm_low": 2060.0,
+          "warn_low": 2500.0,
+          "warn_high": 3220.0,
+          "alarm_high": 3430.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "CMP-302",
+      "name": "Plant air compressor 2",
+      "machine_type": "compressor",
+      "manufacturer": "Sample Air Systems",
+      "model": "SC-37V",
+      "rated_power_kw": 37,
+      "rated_rpm": 2950,
+      "rated_pressure_bar": 8.0,
+      "speed_control": "vfd",
+      "utilization_target": 55,
+      "utilization_volatility": 12,
+      "ambient_c": 33,
+      "full_load_temp_rise_c": 48,
+      "thermal_time_constant_s": 360,
+      "base_vibration_mm_s": 2.0,
+      "initial_health": 0.72,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 72.9,
+          "alarm_high": 82.9
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.91,
+          "alarm_high": 4.37
+        },
+        "pressure_bar": {
+          "alarm_low": 4.48,
+          "warn_low": 5.98,
+          "warn_high": 9.5,
+          "alarm_high": 10.7
+        },
+        "current_a": {
+          "warn_high": 70.7,
+          "alarm_high": 79.2
+        },
+        "power_kw": {
+          "warn_high": 42.1,
+          "alarm_high": 47.1
+        },
+        "rpm": {
+          "alarm_low": 1360.0,
+          "warn_low": 1650.0,
+          "warn_high": 2980.0,
+          "alarm_high": 3170.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "FAN-401",
+      "name": "Boiler ID fan",
+      "machine_type": "fan",
+      "manufacturer": "Sample Airflow",
+      "model": "ID-45",
+      "rated_power_kw": 45,
+      "rated_rpm": 1480,
+      "rated_pressure_bar": 0.06,
+      "speed_control": "vfd",
+      "utilization_target": 68,
+      "ambient_c": 45,
+      "full_load_temp_rise_c": 35,
+      "thermal_time_constant_s": 500,
+      "base_vibration_mm_s": 2.4,
+      "initial_health": 0.96,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 79.1,
+          "alarm_high": 89.1
+        },
+        "vibration_mm_s": {
+          "warn_high": 3.63,
+          "alarm_high": 5.45
+        },
+        "pressure_bar": {
+          "alarm_low": 0.0221,
+          "warn_low": 0.0294,
+          "warn_high": 0.0653,
+          "alarm_high": 0.0734
+        },
+        "current_a": {
+          "warn_high": 88.3,
+          "alarm_high": 98.9
+        },
+        "power_kw": {
+          "warn_high": 52.5,
+          "alarm_high": 58.8
+        },
+        "rpm": {
+          "alarm_low": 791.0,
+          "warn_low": 961.0,
+          "warn_high": 1510.0,
+          "alarm_high": 1610.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "FAN-402",
+      "name": "Cooling tower fan",
+      "machine_type": "fan",
+      "manufacturer": "Sample Airflow",
+      "model": "CT-11",
+      "rated_power_kw": 11,
+      "rated_rpm": 1450,
+      "rated_pressure_bar": 0.03,
+      "speed_control": "vfd",
+      "utilization_target": 60,
+      "utilization_volatility": 10,
+      "ambient_c": 32,
+      "full_load_temp_rise_c": 30,
+      "thermal_time_constant_s": 200,
+      "base_vibration_mm_s": 2.0,
+      "initial_health": 0.9,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 62.3,
+          "alarm_high": 72.3
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.92,
+          "alarm_high": 4.38
+        },
+        "pressure_bar": {
+          "alarm_low": 0.00952,
+          "warn_low": 0.0127,
+          "warn_high": 0.0319,
+          "alarm_high": 0.0359
+        },
+        "current_a": {
+          "warn_high": 20.7,
+          "alarm_high": 23.2
+        },
+        "power_kw": {
+          "warn_high": 12.3,
+          "alarm_high": 13.8
+        },
+        "rpm": {
+          "alarm_low": 715.0,
+          "warn_low": 869.0,
+          "warn_high": 1460.0,
+          "alarm_high": 1560.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "GBX-501",
+      "name": "Mixer gearbox",
+      "machine_type": "gearbox",
+      "manufacturer": "Sample Gear Works",
+      "model": "HG-18",
+      "rated_power_kw": 18.5,
+      "rated_rpm": 120,
+      "rated_pressure_bar": 2.2,
+      "speed_control": "fixed",
+      "utilization_target": 75,
+      "ambient_c": 30,
+      "full_load_temp_rise_c": 42,
+      "thermal_time_constant_s": 900,
+      "base_vibration_mm_s": 1.4,
+      "initial_health": 0.98,
+      "efficiency": 0.94,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 74.9,
+          "alarm_high": 84.9
+        },
+        "vibration_mm_s": {
+          "warn_high": 2.55,
+          "alarm_high": 3.82
+        },
+        "pressure_bar": {
+          "alarm_low": 1.3,
+          "warn_low": 1.73,
+          "warn_high": 2.67,
+          "alarm_high": 3.0
+        },
+        "current_a": {
+          "warn_high": 40.0,
+          "alarm_high": 44.7
+        },
+        "power_kw": {
+          "warn_high": 23.8,
+          "alarm_high": 26.6
+        },
+        "rpm": {
+          "alarm_low": 82.9,
+          "warn_low": 101.0,
+          "warn_high": 129.0,
+          "alarm_high": 138.0
+        },
+        "utilization_pct": {}
+      }
+    },
+    {
+      "machine_id": "GBX-502",
+      "name": "Kiln drive gearbox",
+      "machine_type": "gearbox",
+      "manufacturer": "Sample Gear Works",
+      "model": "HG-30",
+      "rated_power_kw": 30,
+      "rated_rpm": 60,
+      "rated_pressure_bar": 2.5,
+      "speed_control": "fixed",
+      "utilization_target": 82,
+      "ambient_c": 38,
+      "full_load_temp_rise_c": 45,
+      "thermal_time_constant_s": 1200,
+      "base_vibration_mm_s": 1.7,
+      "initial_health": 0.88,
+      "efficiency": 0.94,
+      "limits": {
+        "temperature_c": {
+          "warn_high": 87.8,
+          "alarm_high": 97.8
+        },
+        "vibration_mm_s": {
+          "warn_high": 3.09,
+          "alarm_high": 4.63
+        },
+        "pressure_bar": {
+          "alarm_low": 1.47,
+          "warn_low": 1.97,
+          "warn_high": 3.03,
+          "alarm_high": 3.41
+        },
+        "current_a": {
+          "warn_high": 67.2,
+          "alarm_high": 75.3
+        },
+        "power_kw": {
+          "warn_high": 40.1,
+          "alarm_high": 44.9
+        },
+        "rpm": {
+          "alarm_low": 41.4,
+          "warn_low": 50.3,
+          "warn_high": 64.6,
+          "alarm_high": 68.8
+        },
+        "utilization_pct": {}
+      }
+    }
+  ]
+}

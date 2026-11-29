@@ -3,15 +3,23 @@
   "private": true,
   "description": "IndustrialTwin AI monorepo — task runner only. Each app keeps its own dependencies.",
   "scripts": {
-    "install:all": "npm --prefix apps/web install && npm --prefix apps/mobile install && cd services/api && python3 -m venv .venv && .venv/bin/pip install -e \".[dev]\"",
+    "install:all": "npm run install:py && npm --prefix apps/web install && npm --prefix apps/mobile install",
+    "install:py": "cd services/api && python3 -m venv .venv && .venv/bin/pip install -e ../../libs/python/industrialtwin-common -e \".[dev]\" && cd ../simulator && python3 -m venv .venv && .venv/bin/pip install -e ../../libs/python/industrialtwin-common -e \".[dev]\"",
+    "db:migrate": "cd services/api && .venv/bin/alembic upgrade head",
+    "fleet:register": "cd services/api && .venv/bin/python -m app.scripts.register_fleet ../simulator/fleet.json",
+    "dev:broker": "cd services/api && .venv/bin/amqtt -c ../../infra/dev-broker/amqtt.yaml",
+    "dev:api": "cd services/api && .venv/bin/uvicorn app.main:app --reload --port 8000",
+    "dev:sim": "cd services/simulator && .venv/bin/python -m industrialtwin_sim",
     "dev:web": "npm --prefix apps/web run dev",
     "dev:mobile": "npm --prefix apps/mobile run start",
-    "dev:api": "cd services/api && .venv/bin/uvicorn app.main:app --reload --port 8000",
-    "check:web": "npm --prefix apps/web run lint && npm --prefix apps/web run typecheck",
-    "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck",
+    "check:common": "cd libs/python/industrialtwin-common && ../../../services/api/.venv/bin/ruff check . && ../../../services/api/.venv/bin/ruff format --check . && ../../../services/api/.venv/bin/mypy industrialtwin_common tests && ../../../services/api/.venv/bin/pytest -q",
+    "check:sim": "cd services/simulator && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy industrialtwin_sim tests && .venv/bin/pytest -q",
     "check:api": "cd services/api && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy app tests && .venv/bin/pytest -q",
-    "check": "npm run check:api && npm run check:web && npm run check:mobile",
+    "check:web": "npm --prefix apps/web run lint && npm --prefix apps/web run typecheck && npm --prefix apps/web test",
+    "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck",
+    "check": "npm run check:common && npm run check:sim && npm run check:api && npm run check:web && npm run check:mobile",
     "infra:up": "docker compose up -d db redis mqtt",
-    "infra:down": "docker compose down"
+    "infra:down": "docker compose down",
+    "e2e": "scripts/e2e_smoke.sh"
   }
 }

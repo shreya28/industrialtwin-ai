@@ -30,6 +30,26 @@ class Settings(BaseSettings):
     # Seconds to wait for a dependency before reporting it unavailable in health checks.
     dependency_timeout_seconds: float = 2.0
 
+    # --- MQTT telemetry ingestion ---
+    mqtt_enabled: bool = True
+    mqtt_host: str = "localhost"
+    mqtt_port: int = 1883
+    mqtt_username: str | None = None
+    mqtt_password: str | None = None
+    mqtt_client_id: str = "industrialtwin-api"
+    # Keep a broker-side session so readings sent during an API restart are not lost.
+    # Requires a unique, stable MQTT_CLIENT_ID per API instance.
+    mqtt_persistent_session: bool = True
+
+    # A machine with no telemetry for this long is marked OFFLINE.
+    machine_stale_after_s: float = Field(default=10.0, gt=0)
+    # Readings are written in batches: whichever comes first.
+    ingest_batch_size: int = Field(default=500, ge=1, le=10_000)
+    ingest_flush_interval_s: float = Field(default=0.5, gt=0, le=10)
+    ingest_queue_size: int = Field(default=10_000, ge=100)
+    # How long simulator control endpoints wait for the simulator to acknowledge.
+    simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

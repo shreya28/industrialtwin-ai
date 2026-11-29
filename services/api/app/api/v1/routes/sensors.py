@@ -17,6 +17,8 @@ from app.schemas.sensor import (
     Thresholds,
     threshold_errors,
 )
+from app.schemas.telemetry import LatestByMachine, MetricValues
+from app.telemetry.queries import machine_rows
 
 router = APIRouter(prefix="/sensors", tags=["sensors"])
 
@@ -49,6 +51,28 @@ async def list_sensors(
         limit=page.limit,
         offset=page.offset,
     )
+
+
+# Declared before "/{sensor_id}" so "latest" is not parsed as a sensor id.
+@router.get("/latest", response_model=list[LatestByMachine])
+async def latest_readings(
+    session: SessionDep,
+    factory_id: Annotated[str | None, Query(max_length=32)] = None,
+) -> list[LatestByMachine]:
+    """The most recent telemetry frame from every machine that has reported."""
+    rows = await machine_rows(session, factory_id=factory_id)
+    return [
+        LatestByMachine(
+            id=r.asset.id,
+            machine_id=r.asset.tag,
+            factory_id=r.factory_id,
+            state=r.effective_state,
+            time=r.latest.time,
+            metrics=MetricValues.model_validate(r.latest),
+        )
+        for r in rows
+        if r.latest is not None
+    ]
 
 
 @router.post("", response_model=SensorRead, status_code=status.HTTP_201_CREATED)

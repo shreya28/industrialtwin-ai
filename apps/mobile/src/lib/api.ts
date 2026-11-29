@@ -7,7 +7,7 @@ export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost
 /** Mirrors services/api/app/schemas/health.py */
 export type DependencyStatus = {
   name: string;
-  status: 'ok' | 'unavailable';
+  status: 'ok' | 'unavailable' | 'disabled';
   latency_ms: number | null;
   detail: string | null;
 };

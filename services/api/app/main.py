@@ -11,12 +11,18 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import dispose_engine
+from app.telemetry.runtime import TelemetryRuntime
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await dispose_engine()
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    runtime: TelemetryRuntime = app.state.telemetry
+    await runtime.start()
+    try:
+        yield
+    finally:
+        await runtime.stop()
+        await dispose_engine()
 
 
 def create_app() -> FastAPI:
@@ -29,6 +35,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         docs_url="/docs" if settings.environment != "production" else None,
     )
+    # Created here (not in the lifespan) so handlers can always reach it; the lifespan only
+    # starts and stops its background tasks.
+    app.state.telemetry = TelemetryRuntime(settings)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

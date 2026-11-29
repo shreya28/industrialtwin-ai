@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-DependencyState = Literal["ok", "unavailable"]
+DependencyState = Literal["ok", "unavailable", "disabled"]
 
 
 class DependencyStatus(BaseModel):
