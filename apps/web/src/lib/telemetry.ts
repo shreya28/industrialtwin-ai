@@ -69,7 +69,7 @@ export function applyEvent(machines: MachineSummary[], event: LiveEvent): Machin
         reasons: item.reasons,
         state_since: m.state === item.state ? m.state_since : item.time,
         last_reading_at: item.time,
-        latest: { time: item.time, metrics: item.metrics },
+        latest: { time: item.time, metrics: item.metrics, sim_health: item.sim_health ?? null },
       };
     });
   }

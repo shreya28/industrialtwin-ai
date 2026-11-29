@@ -70,3 +70,53 @@ as the MQTT broker), then with the full Docker Compose stack (TimescaleDB, Mosqu
 - WebSocket fan-out is per API process (multi-worker would need Redis pub/sub).
 - The mobile app shows platform health only; live machine views are not built yet.
 - The 3D twin is not yet driven by telemetry (milestone 5).
+
+## Milestone 3 — Interactive 3D digital twin ✅
+
+Verified in the browser against the full Docker stack (TimescaleDB, Mosquitto, API,
+simulator) with a production build of the web app.
+
+### Scene
+- [x] Factory floor with five production zones, walls, columns, pipe rack, cable tray, floor
+      markings, lighting and shadows
+- [x] Recognisable procedural models for all five types (pump, motor, compressor, fan,
+      gearbox); no external assets
+- [x] All 10 machines rendered; every 3D object's backend id matched the API's (10/10)
+- [x] Camera rotate / zoom / pan, smooth focus on selection, reset; wheel zoom does not scroll
+      the page; aspect-aware home view (all 10 machines in view at 375 px wide, no label overlap)
+
+### Interaction
+- [x] Select by clicking the 3D model, its label, or the machine list; selection ring;
+      clicking empty floor clears
+- [x] Panel: name, id, type, state + reason, all 7 metrics, last update, simulator health,
+      sparklines, recent events (24 h), link to `/machines/{id}`
+- [x] Machine page `/machines/{id}`: live values, 7 trend charts with limits, events, limits table
+
+### Live synchronisation (no client-side data)
+- [x] Pressure drop on CMP-301: twin went normal → degraded (3.5 s) → warning (5.5 s) →
+      critical (10.6 s) with no page interaction; panel and KPIs updated
+- [x] Communication failure on FAN-402: shown offline (grey) at 10.8 s
+- [x] Overheating on PMP-102 at 600x: temperature 69.7 → 127 °C, temperature-view tint moved
+      to the top of the scale, state critical
+- [x] API container restart: Live → Reconnecting (4.2 s) → Live (13.6 s), snapshot re-synced,
+      all labels intact
+- [x] Smooth transitions (colour easing, rotor spin-up/run-down, shake), rotor speed from RPM
+
+### Visual health system
+- [x] Status colours (green / amber / orange / red / grey) on beacon, ring, label; legend with
+      counts
+- [x] View modes Normal / Temperature / Vibration / Machine health; temperature and vibration
+      mapped relative to each machine's limits; legend shows the selected machine's warning and
+      alarm values
+
+### Engineering
+- [x] `GET /machines/{id}/events` and `sim_health` in latest readings, with tests (API: 70 tests)
+- [x] Unit tests for layout/mapping, colour scale, tint per mode, motion, home view (web: 27 tests)
+- [x] No console errors in production or development builds; 60 fps with live updates;
+      canvas not recreated
+- [ ] Renderer geometry/texture counts were not measured (not reachable from the page)
+- [ ] CI for this branch — pending (not pushed yet)
+
+### Known limitations
+- "Recent events" are rule-based (state changes, reporting gaps); ML anomaly detection is M4.
+- Machine health is simulator ground truth; real hardware will need an estimated health.

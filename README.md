@@ -7,12 +7,12 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 2 — real-time IoT simulation and monitoring.** Ten simulated
-> machines publish correlated sensor data over MQTT; the API validates and stores every reading
-> in PostgreSQL/TimescaleDB, evaluates machine states and streams updates over WebSockets to a
-> live dashboard with simulator controls. Anomaly detection and predictive maintenance (ML) are
-> next. Nothing below is described as working unless it has been tested — see
-> [docs/MILESTONES.md](docs/MILESTONES.md) for the verification record.
+> **Current stage: Milestone 3 — interactive 3D digital twin.** Ten simulated machines publish
+> correlated sensor data over MQTT; the API validates and stores every reading, evaluates
+> machine states and streams them over WebSockets. A 3D factory floor mirrors every machine's
+> live state, speed, temperature and vibration, alongside a monitoring dashboard and simulator
+> controls. Anomaly detection and predictive maintenance (ML) are next. Nothing below is
+> described as working unless it has been tested — see [docs/MILESTONES.md](docs/MILESTONES.md).
 
 ## Tech stack
 
@@ -23,13 +23,13 @@ software-first: simulated machines today, real IoT hardware later over the same 
 | API | Python 3.13 · FastAPI · SQLAlchemy 2 (async) · Pydantic v2 · Alembic · WebSockets |
 | Data | PostgreSQL 17 + TimescaleDB · Redis |
 | IoT | MQTT 3.1.1 · Eclipse Mosquitto · aiomqtt · Python machine simulator |
-| ML | PyTorch · scikit-learn · XGBoost · SHAP *(planned — milestones 3–4)* |
+| ML | PyTorch · scikit-learn · XGBoost · SHAP *(planned — milestones 4–5)* |
 | DevOps | Docker Compose · GitHub Actions (unit, integration and full-stack e2e) |
 
 ## How it works
 
 ```
- simulator (10 machines)                       web dashboard / mobile
+ simulator (10 machines)                3D digital twin · dashboard · mobile
    physics model + fault scenarios                  ▲  REST snapshot
         │ MQTT QoS 1                                 │  + WebSocket live events
         ▼ industrialtwin/{factory}/{machine}/telemetry
@@ -47,7 +47,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ```
 industrialtwin-ai/
 ├── apps/
-│   ├── web/                       # Next.js dashboard: overview, monitoring, simulator control
+│   ├── web/                       # Next.js: 3D digital twin, monitoring, simulator control
 │   └── mobile/                    # Expo field companion app
 ├── services/
 │   ├── api/                       # FastAPI: REST, MQTT ingestion, WebSocket stream
@@ -79,6 +79,7 @@ fleet (`api-init`), then starts the API, the simulator and the web app.
 
 | What | Where |
 |---|---|
+| **3D digital twin** | http://localhost:3000/twin |
 | Live monitoring dashboard | http://localhost:3000/monitoring |
 | Simulator control panel | http://localhost:3000/simulator |
 | API docs (OpenAPI) | http://localhost:8000/docs |
@@ -176,6 +177,41 @@ API only returns success once the simulator has acknowledged them.
 limit, or a sensor stopped reporting), `critical` (past an alarm limit), `offline` (no telemetry
 for 10 s).
 
+## The 3D digital twin
+
+`/twin` shows Plant A as a 3D factory floor (React Three Fiber) with the ten machines from the
+backend, each a recognisable procedural model built from Three.js geometry (no external
+assets): end-suction pump, induction motor, packaged screw compressor with air receiver, axial
+fan, parallel-shaft gearbox. Drag to rotate, right-drag to pan, scroll to zoom, click a machine
+(or its label, or the list) to select it — the camera eases to it and a panel shows its live
+values, simulator health, trends, recent state changes and a link to its machine page
+(`/machines/{id}`).
+
+**What drives the scene — only backend data.** The page loads the machine list, each machine's
+limits and the fleet KPIs over REST, then applies `/ws/live` events. There is no client-side
+data generation. On every WebSocket reconnect the snapshot is fetched again.
+
+| Visual | Driven by |
+|---|---|
+| Status beacon and floor ring colour (critical beacons pulse) | machine `state` from the API |
+| Rotor / impeller / fan speed | live `rpm` (relative speeds preserved: a 60 rpm kiln gearbox turns 50× slower than a 3000 rpm pump) |
+| Body shake | live vibration relative to the machine's limits (barely visible when healthy) |
+| Body colour | view mode: neutral (Normal), state colour (Machine health), or a sequential blue scale of temperature / vibration relative to the machine's own warning and alarm limits |
+
+Changes ease in over ~0.3–1.2 s (colours, spin-up/run-down), so updates are smooth.
+
+**View modes:** Normal · Temperature · Vibration · Machine health, each with a legend; with a
+machine selected, the temperature/vibration legend shows its actual warning and alarm values.
+
+**State colours** (fixed palette, always with an icon and label): normal green, degraded amber,
+warning orange, critical red, offline grey.
+
+**Adding a machine type:** add the type to the backend `AssetType` enum (and simulator, if it
+should be simulated), then in the web app add a model to `components/twin/models.tsx`
+(`MODEL_BY_TYPE`), its label height to `MODEL_HEIGHT` and a zone to `ZONES` in `lib/twin.ts`.
+Machines of a known type are placed automatically; unknown types appear in an "Unassigned bay"
+with a generic model, so new equipment is never silently hidden.
+
 ## Quality checks
 
 ```bash
@@ -194,9 +230,9 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 0 | Foundation — monorepo, apps boot, compose, CI, docs | ✅ Done |
 | 1 | Asset/sensor domain model, migrations, Timescale hypertable, CRUD API | ✅ Done |
 | 2 | MQTT simulator, ingestion, machine states, WebSocket stream, live dashboard, simulator control | ✅ Done |
-| 3 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Next |
-| 4 | RUL prediction (XGBoost) with SHAP explanations | Planned |
-| 5 | Bind live telemetry to the 3D twin | Planned |
+| 3 | Interactive 3D digital twin synchronised with live machine data | ✅ Done |
+| 4 | Anomaly detection (Isolation Forest, LSTM autoencoder) | Next |
+| 5 | RUL prediction (XGBoost) with SHAP explanations | Planned |
 | 6 | Auth (JWT/RBAC) and mobile push alerts | Planned |
 | 7 | Real IoT hardware over the same MQTT contract | Planned |
 

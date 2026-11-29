@@ -8,9 +8,16 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import Interval, func, literal, literal_column, select
 
 from app.api.deps import PaginationDep, SessionDep
+from app.core.config import get_settings
 from app.models import AssetType, MachineReading, MachineState
 from app.schemas.common import Page
-from app.schemas.telemetry import MachineDetail, MachineReadingSeries, MachineSummary, ReadingPoint
+from app.schemas.telemetry import (
+    MachineDetail,
+    MachineEvent,
+    MachineReadingSeries,
+    MachineSummary,
+    ReadingPoint,
+)
 from app.telemetry.queries import detail, machine_rows, summary
 
 router = APIRouter(prefix="/machines", tags=["machines"])
@@ -133,3 +140,62 @@ async def get_machine_readings(
         truncated=truncated,
         readings=points,
     )
+
+
+@router.get("/{machine_id}/events", response_model=list[MachineEvent])
+async def get_machine_events(
+    machine_id: uuid.UUID,
+    session: SessionDep,
+    hours: Annotated[int, Query(ge=1, le=168, description="How far back to look")] = 24,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+) -> list[MachineEvent]:
+    """Recent state changes and offline periods, newest first, derived from stored readings.
+
+    An offline period is a gap between consecutive readings longer than the staleness
+    threshold (``MACHINE_STALE_AFTER_S``). Rule-based events, not ML anomaly detection.
+    """
+    if not await machine_rows(session, asset_id=machine_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
+
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    window = (
+        select(
+            MachineReading.time,
+            MachineReading.state,
+            func.lag(MachineReading.state).over(order_by=MachineReading.time).label("prev_state"),
+            func.lag(MachineReading.time).over(order_by=MachineReading.time).label("prev_time"),
+        )
+        .where(MachineReading.asset_id == machine_id, MachineReading.time >= since)
+        .subquery()
+    )
+    gap_s = func.extract("epoch", window.c.time - window.c.prev_time)
+    stale_after = get_settings().machine_stale_after_s
+    stmt = (
+        select(window.c.time, window.c.state, window.c.prev_state, gap_s.label("gap_s"))
+        .where(
+            window.c.prev_state.is_not(None),
+            (window.c.state != window.c.prev_state) | (gap_s > stale_after),
+        )
+        .order_by(window.c.time.desc())
+        .limit(limit)
+    )
+    events: list[MachineEvent] = []
+    for row in (await session.execute(stmt)).mappings():
+        state = MachineState(row["state"])
+        prev = MachineState(row["prev_state"])
+        gap = float(row["gap_s"])
+        if gap > stale_after:
+            events.append(
+                MachineEvent(
+                    time=row["time"],
+                    kind="offline",
+                    from_state=prev,
+                    to_state=state,
+                    duration_s=round(gap, 1),
+                )
+            )
+        else:
+            events.append(
+                MachineEvent(time=row["time"], kind="state_change", from_state=prev, to_state=state)
+            )
+    return events[:limit]

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from industrialtwin_common.fleet import Fleet
-from industrialtwin_common.messages import TelemetryMessage
+from industrialtwin_common.messages import SimulationTruth, TelemetryMessage
 
 from app.scripts.register_fleet import register
 
@@ -71,6 +71,7 @@ def message(
     at: datetime | None = None,
     seconds_ago: float = 0,
     factory: str = FACTORY,
+    sim_health: float | None = None,
     **metrics: float | None,
 ) -> bytes:
     ts = at or datetime.now(UTC) - timedelta(seconds=seconds_ago)
@@ -81,6 +82,7 @@ def message(
         timestamp=ts,
         seq=1,
         metrics={**NORMAL, **metrics},
+        sim=SimulationTruth(health=sim_health) if sim_health is not None else None,
     ).to_json()
 
 

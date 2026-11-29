@@ -12,6 +12,7 @@ export type ReadingItem = {
   factory_id: string;
   time: string;
   metrics: Metrics;
+  sim_health?: number | null;
   state: MachineState;
   reasons: string[];
 };
