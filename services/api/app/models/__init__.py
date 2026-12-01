@@ -8,6 +8,7 @@ from app.models.enums import (
     MachineState,
     SensorType,
 )
+from app.models.intelligence import DriftEvent, MachineAnomaly
 from app.models.prediction import MachinePrediction
 from app.models.reading import SensorReading
 from app.models.sensor import Sensor
@@ -19,6 +20,8 @@ __all__ = [
     "Asset",
     "AssetStatus",
     "AssetType",
+    "DriftEvent",
+    "MachineAnomaly",
     "MachinePrediction",
     "MachineReading",
     "MachineState",

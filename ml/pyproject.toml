@@ -16,6 +16,11 @@ dependencies = [
     "joblib>=1.4",
     "sqlalchemy>=2.0.36",
     "psycopg[binary]>=3.2",
+    "scipy>=1.14",
+    # SHAP explanations of anomalies; shap imports numba at import time but does not
+    # declare it, so it is listed explicitly.
+    "shap>=0.46",
+    "numba>=0.61",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +28,7 @@ dev = ["pytest>=8.3", "ruff>=0.8", "mypy>=1.13", "pandas-stubs>=2.2"]
 
 [project.scripts]
 industrialtwin-train = "industrialtwin_ml.train:main"
+industrialtwin-models = "industrialtwin_ml.adapt:main"
 
 [tool.setuptools.packages.find]
 include = ["industrialtwin_ml*"]
@@ -43,7 +49,7 @@ python_version = "3.12"
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "xgboost.*", "joblib.*"]
+module = ["sklearn.*", "xgboost.*", "joblib.*", "shap.*", "scipy.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

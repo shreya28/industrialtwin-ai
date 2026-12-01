@@ -7,7 +7,7 @@ import { type RefObject, useEffect, useMemo } from "react";
 import { machineAnchors, PAD_DEPTH, zoneAnchors } from "@/components/twin/label-anchors";
 import { LabelProjector } from "@/components/twin/label-projector";
 import { TwinMachine } from "@/components/twin/twin-machine";
-import type { Limit, MachineSummary, RiskLevel } from "@/lib/api";
+import type { AnomalyStatus, Limit, MachineSummary, RiskLevel } from "@/lib/api";
 import { HOME_VIEW, homeView, layoutMachines, type ViewMode, ZONES } from "@/lib/twin";
 
 const BACKGROUND = "#0b1222";
@@ -23,6 +23,8 @@ type Props = {
   limits: Record<string, Partial<Record<string, Limit>>>;
   /** Predicted failure-risk level per machine id (absent without a prediction). */
   risks: Record<string, RiskLevel>;
+  /** Anomaly status per machine id (milestone 5). */
+  anomalies: Record<string, AnomalyStatus>;
   mode: ViewMode;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
@@ -141,6 +143,7 @@ export default function FactoryScene({
   machines,
   limits,
   risks,
+  anomalies,
   mode,
   selectedId,
   onSelect,
@@ -211,6 +214,7 @@ export default function FactoryScene({
             machine={m}
             limits={limits[m.id]}
             risk={risks[m.id]}
+            anomaly={anomalies[m.id]}
             placement={placement}
             mode={mode}
             selected={m.id === selectedId}

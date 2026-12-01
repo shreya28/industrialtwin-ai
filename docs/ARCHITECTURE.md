@@ -204,7 +204,9 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
                   │
                   ├──< machine_readings  PK (asset_id, time)   wide: 7 metrics + state
                   ├──1 machine_states    PK asset_id           current state + reasons
-                  └──< machine_predictions  (asset_id, created_at)  model outputs over time
+                  ├──< machine_predictions  (asset_id, created_at)  model outputs over time
+                  ├──< machine_anomalies    (asset_id, started_at)  anomaly episodes
+                  └──< drift_events         (asset_id, detected_at) drift detections
 ```
 
 | Table | Kind | Status | Notes |
@@ -216,7 +218,9 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `readings_1m` | continuous aggregate | Planned | bucketed queries use `date_bin` for now |
 | retention policy | — | Planned | decide once data volumes are known |
 | `machine_predictions` | relational | **Built** (M4) | one row per machine per prediction run: degradation, failure-risk score + level, RUL, confidence, forecasts (JSONB), `model_version`; cascades with the asset |
-| `anomalies`, `model_versions` | relational | Planned (M5) | model versions live in the bundle directory (`MODEL_DIR/<version>/`) for now |
+| `machine_anomalies` | relational | **Built** (M5) | one row per anomaly episode: peak severity, status, category, alert, SHAP contributions, residuals, reasons, guard/novelty snapshot |
+| `drift_events` | relational | **Built** (M5) | PSI+KS feature / operating-profile drift and ADWIN changes; statistic, p-value, recommendation |
+| model versions | filesystem | **Built** (M5) | `MODEL_DIR/registry.json` + bundle directories (no table needed) |
 | `maintenance_events` | relational | Planned (M5) | |
 
 **Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
@@ -323,7 +327,39 @@ historian (simulator) ─MQTT─▶ API ingest ─▶ machine_readings ─▶ in
 - **Not built yet:** anomaly detection, SHAP explanations, and a self-learning loop
   (operator feedback → retraining → champion/challenger promotion) are planned (milestone 5+).
 
-## 10. Security
+## 10. Anomaly intelligence and adaptive learning (milestone 5)
+
+Full method, results and limitations: [ml/README.md](../ml/README.md).
+
+```
+same minute frame per machine (one SQL read per cycle)
+        │
+        ├─► Predictor.predict  (M4, unchanged)            ─► machine_predictions
+        └─► Predictor.assess   (M5)                       ─► IntelligenceService
+              normal-behaviour model per type                 ├─ episodes   ─► machine_anomalies
+              (load-conditioned residuals → IF / MCD / AE)    ├─ ADWIN streams (forecast error,
+              SHAP contributions, fault-pattern prototypes    │   anomaly score, sim-only concept)
+              distribution guard on M4 features               ├─ PSI + KS every 15 min ─► drift_events
+                                                              └─ WebSocket {"type": "anomalies"}
+MODEL_DIR/<version>/ + LATEST (served) + registry.json (versions, gates, history)
+        ▲ industrialtwin-train / industrialtwin-models candidate | promote | rollback
+        └ API: GET /models, POST /models/{v}/promote, POST /models/rollback (gated, 409 otherwise)
+```
+
+- **One bundle.** The anomaly layer is fitted in the same training run, on the same life
+  split, and stored in the same bundle (schema 4). Schema-3 (M4) bundles still load, and
+  `assess` then returns nothing.
+- **No duplicate service.** `PredictionService` reads each machine's minute frame once and
+  runs both inference paths in a worker thread. `IntelligenceService` only consumes what the
+  cycle produced. Monitoring failures are logged and never stop predictions.
+- **Episodes, not rows.** Consecutive unusual assessments form one `machine_anomalies` row,
+  holding the worst snapshot. It closes when behaviour returns to normal, after 10 minutes
+  without assessments, or when the process restarts.
+- **Promotion.** Candidates never change `LATEST`; promotion re-checks the stored gates.
+  The API's `models` volume is writable for this reason. There is no authentication yet
+  (M6), so these endpoints are for a local or trusted network only.
+
+## 11. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -332,7 +368,7 @@ historian (simulator) ─MQTT─▶ API ingest ─▶ machine_readings ─▶ in
   development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
   file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
 
-## 11. Roadmap
+## 12. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -341,6 +377,6 @@ historian (simulator) ─MQTT─▶ API ingest ─▶ machine_readings ─▶ in
 | 2 — Telemetry | ✅ Simulator, MQTT ingestion, machine states, WebSocket stream, live dashboard, simulator control |
 | 3 — 3D digital twin | ✅ Factory floor, 10 machine models, live state/speed/temperature/vibration, view modes, machine pages |
 | 4 — Predictive maintenance | ✅ Historian, feature pipeline, forecasts/degradation/failure risk/RUL (RF/XGBoost/GB vs baselines), prediction API, AI Insights + twin integration (synthetic data) |
-| 5 — Anomaly detection | Isolation Forest + LSTM AE, anomaly API/UI (and in the twin), SHAP explanations |
+| 5 — Anomaly intelligence | ✅ Load-conditioned multivariate detection (IF, MCD, autoencoder), known/unseen/uncertain, SHAP, drift (PSI/KS/ADWIN), registry with gated promotion and rollback, Anomalies page + machine/twin integration (synthetic data) |
 | 6 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
 | 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |

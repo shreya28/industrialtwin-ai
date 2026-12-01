@@ -8,7 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from industrialtwin_ml.config import FORECAST_HORIZONS_MIN, MIN_HISTORY_MIN, RUL_CAP_H
+from industrialtwin_ml.config import FORECAST_HORIZONS_MIN, METRICS, MIN_HISTORY_MIN, RUL_CAP_H
 from industrialtwin_ml.data import Limits, split_lives, to_minutely
 from industrialtwin_ml.features import (
     FEATURE_COLUMNS,
@@ -18,13 +18,38 @@ from industrialtwin_ml.features import (
     validate_features,
 )
 from industrialtwin_ml.models import positive_proba
-from industrialtwin_ml.train import BUNDLE_FILE, BUNDLE_SCHEMA
+from industrialtwin_ml.novelty import classify
+from industrialtwin_ml.train import BUNDLE_FILE, SUPPORTED_SCHEMAS
 
 # RUL is only reported when the models see degradation; otherwise it is not meaningful.
 
 
 class BundleError(RuntimeError):
     pass
+
+
+@dataclass
+class AnomalyResult:
+    """Anomaly / novelty assessment of one machine's latest minute. Never alters the
+    M4 predictions: it describes how trustworthy they are and what looks unusual."""
+
+    model_version: str
+    window_end: str
+    severity: str  # normal | warning | critical
+    status: str  # known_operating | known_fault | unseen_pattern | uncertain
+    category: str  # none | vibration | thermal | pressure | power | mechanical_electrical | ...
+    alert: bool  # investigation alert (unseen pattern or predictions outside training data)
+    reasons: list[str]
+    votes: dict[str, int]
+    scores: dict[str, dict[str, float]]
+    contributions: list[dict[str, Any]]  # SHAP shares per sensor (association, not cause)
+    residuals: dict[str, float]  # standardised deviation from normal at this load
+    guard: dict[str, Any] | None
+    novelty: dict[str, Any] | None
+    data_completeness: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -66,7 +91,7 @@ def find_bundle(model_dir: Path) -> Path:
 
 class Predictor:
     def __init__(self, bundle: dict[str, Any]) -> None:
-        if bundle.get("schema") != BUNDLE_SCHEMA:
+        if bundle.get("schema") not in SUPPORTED_SCHEMAS:
             raise BundleError(f"unsupported bundle schema {bundle.get('schema')}")
         if bundle.get("feature_columns") != FEATURE_COLUMNS:
             raise BundleError("bundle was trained with different features; retrain it")
@@ -85,6 +110,8 @@ class Predictor:
         self._ranges: dict[str, tuple[float, float]] = bundle.get("feature_ranges", {})
         #: Minutes of raw history to pass to ``predict`` so features match training.
         self.history_min: int = int(bundle["config"]["history_min"])
+        #: M4 bundles (schema 3) have no anomaly layer; ``assess`` then returns None.
+        self.has_anomaly_layer: bool = "anomaly" in bundle
 
     @classmethod
     def load(cls, path: Path) -> "Predictor":
@@ -97,6 +124,12 @@ class Predictor:
     def _regress(self, name: str, X: pd.DataFrame) -> np.ndarray:
         task = self._task(name)
         return np.asarray(task["model"].predict(X[task["columns"]]), dtype=float)
+
+    def assess(
+        self, readings: pd.DataFrame, limits: Limits, machine_type: str
+    ) -> "AnomalyResult | None":
+        """Anomaly / novelty assessment (same input as ``predict``); None without a layer."""
+        return assess(self, readings, limits, machine_type)
 
     def predict(
         self, readings: pd.DataFrame, limits: Limits, machine_type: str
@@ -190,3 +223,63 @@ class Predictor:
 
 def _round(v: float | None) -> float | None:
     return None if v is None else round(v, 3)
+
+
+def _completeness(normalized: pd.DataFrame, minutes: int = 60) -> float:
+    sensors = [m for m in METRICS if m != "utilization_pct"]
+    recent = normalized[sensors].iloc[-minutes:]
+    return float(1.0 - recent.isna().to_numpy().mean()) if len(recent) else 0.0
+
+
+def assess(
+    predictor: "Predictor", readings: pd.DataFrame, limits: Limits, machine_type: str
+) -> AnomalyResult | None:
+    """Anomaly / novelty assessment with the bundle's anomaly layer (None for M4 bundles or
+    when the current life has less than MIN_HISTORY_MIN minutes of data)."""
+    layer = predictor.bundle.get("anomaly")
+    if not layer:
+        return None
+    lives = split_lives(readings)
+    if not lives:
+        return None
+    minutely = to_minutely(lives[-1])
+    if len(minutely) < MIN_HISTORY_MIN:
+        return None
+    normalized = normalize(minutely, limits)
+    completeness = _completeness(normalized)
+    feats = build_features(normalized, machine_type)
+    guard = layer["guard"].check(feats.iloc[[-1]][FEATURE_COLUMNS])
+    model = layer["models"].get(machine_type)
+    assessment = model.assess(normalized) if model is not None else None
+    novelty = None
+    if assessment is not None and assessment.severity != "normal":
+        library = layer["libraries"].get(machine_type)
+        if library is not None:
+            z = model._matrix(model.inputs(normalized).iloc[[-1]])[0]
+            novelty = library.nearest(z)
+    status, alert, reasons = classify(assessment, guard, novelty, completeness)
+    return AnomalyResult(
+        model_version=predictor.version,
+        window_end=minutely.index[-1].isoformat(),
+        severity=assessment.severity if assessment else "normal",
+        status=status,
+        category=assessment.category if assessment else "none",
+        alert=alert,
+        reasons=reasons,
+        votes={
+            "warning": assessment.votes_warning if assessment else 0,
+            "critical": assessment.votes_critical if assessment else 0,
+        },
+        scores=assessment.scores if assessment else {},
+        contributions=assessment.contributions if assessment else [],
+        residuals=assessment.residuals if assessment else {},
+        guard=guard,
+        novelty=None
+        if novelty is None
+        else {
+            "distance": round(novelty[0], 3),
+            "threshold": round(novelty[1], 3),
+            "nearest_known": novelty[2],
+        },
+        data_completeness=round(completeness, 3),
+    )

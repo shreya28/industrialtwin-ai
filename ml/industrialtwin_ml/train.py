@@ -27,6 +27,7 @@ from sklearn.model_selection import GroupKFold
 from sqlalchemy import create_engine
 
 from industrialtwin_ml import __version__
+from industrialtwin_ml.anomaly_train import build_anomaly_layer
 from industrialtwin_ml.config import (
     FAILURE_HEALTH,
     FORECAST_HORIZONS_MIN,
@@ -56,7 +57,9 @@ from industrialtwin_ml.models import (
 
 logger = logging.getLogger("industrialtwin_ml.train")
 
-BUNDLE_SCHEMA = 3
+BUNDLE_SCHEMA = 4  # 4 adds the anomaly / novelty / drift layer (M5)
+# Bundles inference can still read (3 = M4 bundles, without the anomaly layer).
+SUPPORTED_SCHEMAS = (3, 4)
 BUNDLE_FILE = "bundle.joblib"
 FORECAST_METRICS = {"forecast_temperature": "temperature_c", "forecast_vibration": "vibration_mm_s"}
 UNITS = {"forecast_temperature": "°C", "forecast_vibration": "mm/s", "degradation": "", "rul": "h"}
@@ -260,6 +263,7 @@ def describe_dataset(
         "train": part(split.train),
         "validation": part(split.validation),
         "test": part(split.test),
+        "test_life_ids": sorted(life.life_id for life in split.test),
         "fingerprint": fingerprint,
     }
 
@@ -270,6 +274,7 @@ def train(
     algorithms: tuple[str, ...] = ALGORITHMS,
     seed: int = 42,
     stride: int = TRAIN_STRIDE_MIN,
+    anomaly: bool = True,
 ) -> dict[str, Any]:
     np.random.seed(seed)
     lives = build_lives(histories)
@@ -299,7 +304,7 @@ def train(
         for c in FEATURE_COLUMNS
         if X_train[c].notna().any()
     }
-    return {
+    bundle: dict[str, Any] = {
         "schema": BUNDLE_SCHEMA,
         "version": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
         "created_at": datetime.now(UTC).isoformat(),
@@ -333,16 +338,25 @@ def train(
             for name, r in results.items()
         },
     }
+    if anomaly:
+        logger.info("training the anomaly / novelty / drift layer")
+        bundle["anomaly"] = build_anomaly_layer(histories, lives, split, seed=seed)
+    return bundle
 
 
 def metrics_view(bundle: dict[str, Any]) -> dict[str, Any]:
     """The bundle without fitted models (JSON-serialisable)."""
-    return {k: v for k, v in bundle.items() if k not in ("tasks", "feature_ranges")} | {
-        "tasks": {
-            name: {k: v for k, v in t.items() if k != "model"}
-            for name, t in bundle["tasks"].items()
-        }
+    view = {k: v for k, v in bundle.items() if k not in ("tasks", "feature_ranges", "anomaly")}
+    view["tasks"] = {
+        name: {k: v for k, v in t.items() if k != "model"} for name, t in bundle["tasks"].items()
     }
+    if "anomaly" in bundle:
+        view["anomaly"] = {
+            "schema": bundle["anomaly"]["schema"],
+            "machine_types": sorted(bundle["anomaly"]["models"]),
+            "evaluation": bundle["anomaly"]["evaluation"],
+        }
+    return view
 
 
 def _fmt(v: Any) -> str:
@@ -428,6 +442,7 @@ def model_card(bundle: dict[str, Any]) -> str:
                     "ranking scores from class-weighted models, not calibrated probabilities."
                 )
         lines.append("")
+    lines += anomaly_card(bundle)
     lines += [
         "## Libraries",
         "",
@@ -437,14 +452,86 @@ def model_card(bundle: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def save(bundle: dict[str, Any], out: Path) -> Path:
+def anomaly_card(bundle: dict[str, Any]) -> list[str]:
+    """Model-card section for the anomaly layer (empty for M4 bundles)."""
+    layer = bundle.get("anomaly")
+    if not layer:
+        return []
+    ev = layer["evaluation"]
+    det = ev["detection"]
+    lines = [
+        "## Anomaly detection (test lives)",
+        "",
+        f"Positive minutes: {ev['positive_definition']}. Normal minutes: no fault active "
+        "now or in the previous 15 min and health >= 0.9.",
+        "",
+        "| method | false-positive rate (normal minutes) | faults detected (episodes) | "
+        "median delay (min) |",
+        "|---|---|---|---|",
+    ]
+    for method, r in det.items():
+        faults = r["faults"]
+        episodes = sum(f["episodes"] for f in faults.values())
+        detected = sum(f["episodes"] * f["episode_detection_rate"] for f in faults.values())
+        delays = [
+            f["median_delay_min"] for f in faults.values() if f["median_delay_min"] is not None
+        ]
+        median_delay = float(np.median(delays)) if delays else None
+        lines.append(
+            f"| {method} | {_fmt(r['false_positive_rate'])} | "
+            f"{round(detected)}/{episodes} | {_fmt(median_delay)} |"
+        )
+    ens = det.get("ensemble", {}).get("faults", {})
+    if ens:
+        lines += [
+            "",
+            "Ensemble (2 of 3 detectors) by fault:",
+            "",
+            "| fault | episodes | detected | minute recall | median delay (min) |",
+            "|---|---|---|---|---|",
+        ]
+        for label, f in ens.items():
+            lines.append(
+                f"| {label} | {f['episodes']} | {_fmt(f['episode_detection_rate'])} | "
+                f"{_fmt(f['minute_recall'])} | {_fmt(f['median_delay_min'])} |"
+            )
+    nov = ev.get("novelty_leave_one_fault_out") or {}
+    if nov:
+        lines += [
+            "",
+            "Known vs unseen (leave-one-fault-out on test anomalies):",
+            "",
+            "| fault | anomalous minutes | called known when in training | "
+            "called unseen when held out |",
+            "|---|---|---|---|",
+        ]
+        for label, r in nov.items():
+            lines.append(
+                f"| {label} | {r['anomalous_minutes']} | {_fmt(r['known_when_in_training'])} | "
+                f"{_fmt(r['unseen_when_held_out'])} |"
+            )
+    lines += [
+        "",
+        f"Distribution guard (M4 features): {_fmt(ev['guard_outside_rate_on_test'])} of test rows "
+        "flagged outside the training distribution.",
+        "",
+        "Sensor contributions are SHAP values of the Isolation Forest: association with the "
+        "anomaly score, not causes.",
+        "",
+    ]
+    return lines
+
+
+def save(bundle: dict[str, Any], out: Path, set_latest: bool = True) -> Path:
+    """Write the bundle; ``set_latest`` makes it the served model (False for candidates)."""
     target: Path = out / str(bundle["version"])
     target.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, target / BUNDLE_FILE, compress=3)
     (target / "metrics.json").write_text(json.dumps(metrics_view(bundle), indent=2, default=str))
     (target / "MODEL_CARD.md").write_text(model_card(bundle))
-    latest = out / "LATEST"
-    latest.write_text(bundle["version"] + "\n")
+    if set_latest:
+        latest = out / "LATEST"
+        latest.write_text(bundle["version"] + "\n")
     return target
 
 
@@ -470,10 +557,22 @@ def main() -> None:
         "loaded %d machines, %d readings", len(histories), sum(len(h.readings) for h in histories)
     )
     algorithms = tuple(a for a in args.algorithms.split(",") if a)
-    bundle = train(histories, algorithms=algorithms, seed=args.seed, stride=args.stride)
-    target = save(bundle, args.out)
-    logger.info("saved bundle %s to %s", bundle["version"], target)
+    # Through the registry: the first model becomes champion; later ones are evaluated
+    # candidates that are only served after an explicit, gated promotion.
+    from industrialtwin_ml.adapt import train_and_register
+
+    result = train_and_register(
+        histories, args.out, seed=args.seed, algorithms=algorithms, stride=args.stride
+    )
+    target = args.out / result["version"]
+    logger.info("saved bundle %s to %s (%s)", result["version"], target, result["action"])
     print((target / "MODEL_CARD.md").read_text())
+    if result["action"] == "candidate":
+        print(json.dumps({k: result[k] for k in ("passed", "gates")}, indent=2, default=str))
+        print(
+            "Candidate recorded, NOT served. Promote with: industrialtwin-models --models "
+            f"{args.out} promote {result['version']} --reason '...'"
+        )
 
 
 if __name__ == "__main__":

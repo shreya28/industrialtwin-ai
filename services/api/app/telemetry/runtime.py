@@ -60,6 +60,7 @@ class TelemetryRuntime:
             self.hub,
             model_dir=settings.model_dir,
             window_min=settings.prediction_window_min,
+            drift_interval_s=settings.drift_interval_s,
         )
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -74,6 +75,7 @@ class TelemetryRuntime:
         try:
             await self.registry.refresh()
             await self.ingest.load_states()
+            await self.predictions.intelligence.close_stale_episodes()
         except Exception:
             # The database may still be starting; the registry reloads on first use.
             logger.exception("Could not load machines/states at startup; continuing")

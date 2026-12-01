@@ -3,8 +3,8 @@ import {
   Activity,
   Boxes,
   BrainCircuit,
-  Gauge,
   LayoutDashboard,
+  ScanSearch,
   SlidersHorizontal,
   Wrench,
   type LucideIcon,
@@ -26,7 +26,7 @@ export const NAV: NavItem[] = [
   { label: "Monitoring", href: "/monitoring", icon: Activity, available: true },
   { label: "Simulator", href: "/simulator", icon: SlidersHorizontal, available: true },
   { label: "AI Insights", href: "/insights", icon: BrainCircuit, available: true },
-  { label: "Anomalies", href: "/anomalies", icon: Gauge, available: false },
+  { label: "Anomalies", href: "/anomalies", icon: ScanSearch, available: true },
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
 ];
 

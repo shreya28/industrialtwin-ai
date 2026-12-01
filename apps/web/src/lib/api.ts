@@ -253,6 +253,109 @@ export type ModelInfo = {
   } | null;
 };
 
+// --- Anomaly intelligence (services/api/app/schemas/intelligence.py) ------------------
+
+export type AnomalySeverity = "normal" | "warning" | "critical";
+export type AnomalyStatus = "known_operating" | "known_fault" | "unseen_pattern" | "uncertain";
+export type SensorContribution = { sensor: string; share: number };
+
+export type AnomalyAssessment = {
+  machine_id: string;
+  machine_tag: string;
+  assessed_at: string;
+  model_version: string;
+  window_end: string;
+  severity: AnomalySeverity;
+  status: AnomalyStatus;
+  category: string;
+  alert: boolean;
+  reasons: string[];
+  votes: Record<string, number>;
+  scores: Record<string, { score: number; warning: number; critical: number }>;
+  contributions: SensorContribution[];
+  residuals: Record<string, number>;
+  guard: { outside: boolean; detectors: Record<string, { score: number; threshold: number }> } | null;
+  novelty: { distance: number; threshold: number; nearest_known: string } | null;
+  data_completeness: number;
+};
+
+export type AnomalyEpisode = {
+  id: string;
+  machine_id: string;
+  machine_tag: string | null;
+  started_at: string;
+  last_seen_at: string;
+  ended_at: string | null;
+  severity: AnomalySeverity;
+  status: AnomalyStatus;
+  category: string;
+  alert: boolean;
+  assessments: number;
+  model_version: string;
+  scores: Record<string, { score: number; warning: number; critical: number }>;
+  contributions: SensorContribution[];
+  residuals: Record<string, number>;
+  reasons: string[];
+  guard: AnomalyAssessment["guard"];
+  novelty: AnomalyAssessment["novelty"];
+};
+
+export type DriftEvent = {
+  id: string;
+  detected_at: string;
+  machine_id: string | null;
+  machine_tag: string | null;
+  kind: string;
+  method: string;
+  feature: string | null;
+  statistic: number;
+  p_value: number | null;
+  severity: string;
+  recommendation: string | null;
+  model_version: string;
+  details: Record<string, unknown>;
+};
+
+export type AnomalySummary = {
+  hours: number;
+  total: number;
+  critical: number;
+  warning: number;
+  alerts: number;
+  unseen_patterns: number;
+  out_of_distribution: number;
+  unusual_machines: string[];
+  drift_events: number;
+  by_category: Record<string, number>;
+  by_status: Record<string, number>;
+  timeline: { start: string; warning: number; critical: number; alerts: number }[];
+  contribution_note: string;
+  layer_available: boolean;
+};
+
+export type ModelVersion = {
+  version: string;
+  status: string;
+  parent: string | null;
+  registered_at: string | null;
+  promoted_at: string | null;
+  created_at: string | null;
+  note: string | null;
+  data_range: string[] | null;
+  readings: number | null;
+  has_anomaly_layer: boolean | null;
+  summary: Record<string, Record<string, number | string | null>>;
+  gates: { passed: boolean; gates: { name: string; passed: boolean; detail: string }[] } | null;
+};
+
+export type ModelRegistry = {
+  champion: string | null;
+  served: string | null;
+  versions: ModelVersion[];
+  history: { action: string; version: string; from: string | null; at: string; reason: string }[];
+  rules: string[];
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -330,6 +433,23 @@ export const api = {
       "/api/v1/predictions/run",
     ),
   },
+  anomalies: {
+    summary: (hours: number, signal?: AbortSignal) =>
+      get<AnomalySummary>(`/api/v1/anomalies/summary?hours=${hours}`, signal),
+    list: (hours: number, signal?: AbortSignal) =>
+      get<AnomalyEpisode[]>(`/api/v1/anomalies?hours=${hours}&limit=500`, signal),
+    latest: (signal?: AbortSignal) => get<AnomalyAssessment[]>("/api/v1/anomalies/latest", signal),
+    machine: (id: string, signal?: AbortSignal) =>
+      get<{ latest: AnomalyAssessment | null; episodes: AnomalyEpisode[] }>(
+        `/api/v1/machines/${encodeURIComponent(id)}/anomalies`,
+        signal,
+      ),
+  },
+  drift: {
+    events: (hours: number, signal?: AbortSignal) =>
+      get<DriftEvent[]>(`/api/v1/drift/events?hours=${hours}&limit=500`, signal),
+  },
+  registry: (signal?: AbortSignal) => get<ModelRegistry>("/api/v1/models", signal),
   simulator: {
     status: (signal?: AbortSignal) => get<SimulatorStatusOut>("/api/v1/simulator/status", signal),
     start: () => post<SimulatorStatusOut>("/api/v1/simulator/start"),

@@ -97,9 +97,26 @@ curl -fsS "$API/api/v1/models/current" | json "sorted(d['metadata']['tasks'])"
 curl -fsS "$API/api/v1/models/current" \
   | json "{k: v['test']['selected'] for k, v in d['metadata']['tasks'].items()}"
 
-step "Web dashboard serves (monitoring, AI insights)"
+step "Model registry: the first training became the champion, and it is what the API serves"
+curl -fsS "$API/api/v1/models" | json "d['champion'] is not None and d['champion'] == d['served']" \
+  | grep -qx True || fail "champion missing or not served"
+curl -fsS "$API/api/v1/models" | json "[(v['version'], v['status']) for v in d['versions']]"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/models/rollback" \
+  -H 'content-type: application/json' -d '{"reason": "e2e: nothing to roll back to"}')
+[[ "$code" == "409" ]] || fail "rollback without a previous champion returned $code, expected 409"
+
+step "Anomaly intelligence: layer loaded, endpoints answer"
+curl -fsS "$API/api/v1/anomalies/summary" | json "d['layer_available']" | grep -qx True \
+  || fail "served model has no anomaly layer"
+curl -fsS "$API/api/v1/models/current" | json "sorted(d['metadata']['anomaly']['evaluation']['detection'])"
+curl -fsS -o /dev/null "$API/api/v1/anomalies" || fail "GET /anomalies failed"
+curl -fsS -o /dev/null "$API/api/v1/anomalies/latest" || fail "GET /anomalies/latest failed"
+curl -fsS -o /dev/null "$API/api/v1/drift/events" || fail "GET /drift/events failed"
+
+step "Web dashboard serves (monitoring, AI insights, anomalies)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
 curl -fsS -o /dev/null "$WEB/insights" || fail "web /insights not reachable"
+curl -fsS -o /dev/null "$WEB/anomalies" || fail "web /anomalies not reachable"
 
 printf '\nE2E SMOKE TEST PASSED\n'
 if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

@@ -17,11 +17,12 @@ from typing import Any
 
 import pandas as pd
 from industrialtwin_ml.config import METRICS
-from industrialtwin_ml.data import Limits
 from industrialtwin_ml.predict import BundleError, Prediction, Predictor, find_bundle
+from industrialtwin_ml.train import metrics_view
 from sqlalchemy import Interval, func, literal, literal_column, select
 
 from app.db.session import get_sessionmaker
+from app.ml.intelligence import IntelligenceService, MachineCycle, machine_limits
 from app.ml.views import to_out
 from app.models import MachinePrediction, MachineReading
 from app.telemetry.hub import Hub
@@ -42,18 +43,6 @@ class ModelStatus:
     detail: str | None
 
 
-def _limits(machine: MachineInfo) -> Limits:
-    return {
-        metric: {
-            "warn_low": lim.warn_low,
-            "alarm_low": lim.alarm_low,
-            "warn_high": lim.warn_high,
-            "alarm_high": lim.alarm_high,
-        }
-        for metric, lim in machine.limits.items()
-    }
-
-
 class PredictionService:
     def __init__(
         self,
@@ -62,6 +51,7 @@ class PredictionService:
         *,
         model_dir: str,
         window_min: int = 120,
+        drift_interval_s: float = 900.0,
     ) -> None:
         self.registry = registry
         self.hub = hub
@@ -71,6 +61,9 @@ class PredictionService:
         self._loaded_path: Path | None = None
         self._last_error: str | None = None
         self.last_run_at: datetime | None = None
+        self.drift_interval = timedelta(seconds=drift_interval_s)
+        #: Milestone 5: anomaly episodes and drift, fed by the same cycle.
+        self.intelligence = IntelligenceService(hub)
 
     # --- model ----------------------------------------------------------------------------
 
@@ -101,18 +94,13 @@ class PredictionService:
         return ModelStatus(True, predictor.version, str(self._loaded_path), None)
 
     def bundle_metadata(self) -> dict[str, Any]:
-        """Training metadata and evaluation metrics of the loaded bundle (no fitted models)."""
-        bundle = self.ensure_model().bundle
-        return {
-            k: v
-            for k, v in bundle.items()
-            if k not in ("tasks", "feature_ranges", "feature_columns")
-        } | {
-            "tasks": {
-                name: {k: v for k, v in task.items() if k not in ("model", "columns")}
-                for name, task in bundle["tasks"].items()
-            }
-        }
+        """Training metadata and evaluation metrics of the loaded bundle (no fitted models;
+        for milestone-5 bundles this includes the anomaly layer's evaluation)."""
+        view = metrics_view(self.ensure_model().bundle)
+        view.pop("feature_columns", None)
+        for task in view["tasks"].values():
+            task.pop("columns", None)
+        return view
 
     # --- prediction -----------------------------------------------------------------------
 
@@ -125,6 +113,8 @@ class PredictionService:
             literal_column("TIMESTAMPTZ '2000-01-01'"),
         ).label("minute")
         averages = [func.avg(getattr(MachineReading, m)).label(m) for m in METRICS]
+        # Simulator ground truth (NULL for real hardware): only used to monitor concept drift.
+        averages.append(func.avg(MachineReading.sim_health).label("sim_health"))
         async with get_sessionmaker()() as session:
             rows = (
                 await session.execute(
@@ -137,13 +127,14 @@ class PredictionService:
                     .order_by(minute)
                 )
             ).all()
-        frame = pd.DataFrame(rows, columns=["time", *METRICS])
+        frame = pd.DataFrame(rows, columns=["time", *METRICS, "sim_health"])
         if frame.empty:
             return frame
         frame["time"] = pd.to_datetime(frame["time"], utc=True)
         return frame.set_index("time").astype(float)
 
-    async def predict_machine(self, machine: MachineInfo, now: datetime) -> Prediction | None:
+    async def infer_machine(self, machine: MachineInfo, now: datetime) -> MachineCycle | None:
+        """One read of recent minute means -> M4 prediction and M5 assessment."""
         predictor = self.ensure_model()
         # At least the history the model's longest features were trained on (+ margin).
         window = max(self.window, timedelta(minutes=predictor.history_min + 30))
@@ -153,9 +144,23 @@ class PredictionService:
         # Stale data must not produce a "current" prediction.
         if now - readings.index[-1].to_pydatetime() > timedelta(minutes=10):
             return None
-        return await asyncio.to_thread(
-            predictor.predict, readings, _limits(machine), machine.machine_type
-        )
+        limits = machine_limits(machine)
+
+        def infer() -> MachineCycle:
+            # Model inputs never include ground truth: the predictor ignores sim_health.
+            inputs = readings.drop(columns=["sim_health"])
+            return MachineCycle(
+                machine=machine,
+                readings=readings,
+                prediction=predictor.predict(inputs, limits, machine.machine_type),
+                assessment=predictor.assess(inputs, limits, machine.machine_type),
+            )
+
+        return await asyncio.to_thread(infer)
+
+    async def predict_machine(self, machine: MachineInfo, now: datetime) -> Prediction | None:
+        cycle = await self.infer_machine(machine, now)
+        return cycle.prediction if cycle else None
 
     async def run(self, asset_ids: list[uuid.UUID] | None = None) -> list[MachinePrediction]:
         """Predict for the given machines (default: all registered) and store the results."""
@@ -167,12 +172,17 @@ class PredictionService:
         ]
         now = datetime.now(UTC)
         stored: list[MachinePrediction] = []
+        cycles: list[MachineCycle] = []
         for machine in machines:
             try:
-                result = await self.predict_machine(machine, now)
+                cycle = await self.infer_machine(machine, now)
             except Exception:
                 logger.exception("Prediction failed for %s", machine.machine_id)
                 continue
+            if cycle is None:
+                continue
+            cycles.append(cycle)
+            result = cycle.prediction
             if result is None:
                 continue
             stored.append(
@@ -204,6 +214,14 @@ class PredictionService:
                     ],
                 }
             )
+        predictor = self.ensure_model()
+        try:
+            await self.intelligence.process(now, cycles, predictor.version)
+            last = self.intelligence.last_drift_check
+            if last is None or now - last >= self.drift_interval:
+                await self.intelligence.check_drift(now, predictor)
+        except Exception:  # monitoring must never stop predictions
+            logger.exception("Anomaly / drift processing failed")
         self.last_run_at = now
         return stored
 
