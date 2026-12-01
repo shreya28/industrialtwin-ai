@@ -50,6 +50,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   pressure: "Pressure irregularity",
   power: "Unusual power consumption",
   mechanical_electrical: "Combined mechanical + electrical",
+  rapid_transient: "Rapid transient (within a minute)",
   data_quality: "Data quality",
 };
 

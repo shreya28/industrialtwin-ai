@@ -246,6 +246,14 @@ def main() -> None:
     parser.add_argument("--max-life-hours", type=float, default=60.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
+        "--step-s",
+        type=float,
+        default=60.0,
+        help="Simulated seconds between readings. 60 = one reading per minute (the history "
+        "the current models were trained on); e.g. 1 matches live machines and gives the "
+        "within-minute statistics (min/max/std/rate of change) real values",
+    )
+    parser.add_argument(
         "--end-hours-ago", type=float, default=2.0, help="History ends this long before now"
     )
     parser.add_argument("--rate", type=float, default=2_000, help="Messages per second")
@@ -256,8 +264,13 @@ def main() -> None:
         level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s"
     )
     logging.getLogger("aiomqtt").setLevel(logging.WARNING)
+    if not 0 < args.step_s <= 60:
+        parser.error("--step-s must be in (0, 60]")
     config = HistoryConfig(
-        lives_per_machine=args.lives, max_life_hours=args.max_life_hours, seed=args.seed
+        lives_per_machine=args.lives,
+        max_life_hours=args.max_life_hours,
+        step_s=args.step_s,
+        seed=args.seed,
     )
     end = datetime.now(UTC) - timedelta(hours=args.end_hours_ago)
     sent = asyncio.run(publish_history(settings, config, end, args.rate))

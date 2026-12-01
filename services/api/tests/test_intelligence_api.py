@@ -145,7 +145,8 @@ async def test_adwin_streams_raise_drift_events(
     machine = await _machine(fresh_runtime)
     svc = IntelligenceService(Hub())
     rng = np.random.default_rng(0)
-    start = pd.Timestamp("2026-11-01", tz="UTC")
+    # Recent enough to fall inside the API's query window whatever day the test runs.
+    start = pd.Timestamp.now(tz="UTC").floor("1min") - pd.Timedelta(days=2)
     minutes = 260
     index = pd.date_range(start, periods=minutes, freq="1min")
     actual = 60 + rng.normal(0, 0.2, minutes)

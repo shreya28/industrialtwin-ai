@@ -261,3 +261,35 @@ def test_machine_type_with_too_little_normal_data_is_skipped_not_fatal() -> None
     life = _fresh_life(seed=701)
     result = Predictor(bundle).assess(life.iloc[:200], LIMITS, "gearbox")
     assert result is not None and result.status == "uncertain"
+
+
+def test_rapid_transient_reaches_the_assessment_but_not_the_predictions(
+    predictor: Predictor,
+) -> None:
+    """1 Hz data through the shared minute aggregation: a 15-second pressure dip in the last
+    complete minute is reported by the high-frequency path; model inputs (one value per
+    minute) and therefore predictions are unchanged."""
+    from industrialtwin_ml.minutes import aggregate_minutes
+    from industrialtwin_ml.synthetic import make_live
+
+    t0 = pd.Timestamp("2027-03-01", tz="UTC")
+    raw = make_live(np.random.default_rng(11), t0, 130)
+    until = t0 + pd.Timedelta(minutes=131)
+    dip_start = t0 + pd.Timedelta(minutes=129, seconds=20)
+    faulty = raw.copy()
+    window = (faulty.index >= dip_start) & (faulty.index < dip_start + pd.Timedelta(seconds=15))
+    faulty.loc[window, "pressure_bar"] *= 0.6
+    clean, dipped = aggregate_minutes(raw, until=until), aggregate_minutes(faulty, until=until)
+
+    result = predictor.assess(dipped, LIMITS, "pump")
+    assert result is not None and result.fast_path is not None
+    assert (
+        result.fast_path["flagged"] and result.fast_path["sensors"][0]["sensor"] == "pressure_bar"
+    )
+    assert result.severity != "normal"
+    assert result.reasons[0].startswith("rapid change within a minute")
+    clean_result = predictor.assess(clean, LIMITS, "pump")
+    assert clean_result is not None and clean_result.fast_path is not None
+    assert not clean_result.fast_path["flagged"]
+    a, b = predictor.predict(clean, LIMITS, "pump"), predictor.predict(dipped, LIMITS, "pump")
+    assert a is not None and b is not None and a.to_dict() == b.to_dict()

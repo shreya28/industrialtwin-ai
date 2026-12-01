@@ -17,11 +17,16 @@ from industrialtwin_ml.features import (
     normalize,
     validate_features,
 )
+from industrialtwin_ml.highfreq import transient_check
+from industrialtwin_ml.minutes import AGGREGATION_SCHEMA
 from industrialtwin_ml.models import positive_proba
 from industrialtwin_ml.novelty import classify
 from industrialtwin_ml.train import BUNDLE_FILE, SUPPORTED_SCHEMAS
 
 # RUL is only reported when the models see degradation; otherwise it is not meaningful.
+
+
+SEVERITY_RANK = {"normal": 0, "warning": 1, "critical": 2}
 
 
 class BundleError(RuntimeError):
@@ -47,6 +52,9 @@ class AnomalyResult:
     guard: dict[str, Any] | None
     novelty: dict[str, Any] | None
     data_completeness: float
+    # High-frequency path (within-minute ranges; see highfreq.py). None when the readings
+    # carry no minute aggregates.
+    fast_path: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -105,6 +113,14 @@ class Predictor:
             raise BundleError(f"bundle lacks tasks: {sorted(missing)}")
         if not bundle["tasks"]["failure_risk"].get("early_warning"):
             raise BundleError("bundle lacks the failure-risk early-warning threshold; retrain it")
+        spec = bundle["config"].get("input")
+        if spec is not None and spec.get("aggregation_schema") != AGGREGATION_SCHEMA:
+            raise BundleError(
+                f"bundle expects minute aggregation schema {spec.get('aggregation_schema')}, "
+                f"this code produces {AGGREGATION_SCHEMA}; retrain it"
+            )
+        # Bundles without the key (M4/M5) were trained on one reading per minute, the same
+        # input definition; see the compatibility evaluation in ml/README.md.
         self.bundle = bundle
         self.version: str = bundle["version"]
         self._ranges: dict[str, tuple[float, float]] = bundle.get("feature_ranges", {})
@@ -258,12 +274,31 @@ def assess(
             z = model._matrix(model.inputs(normalized).iloc[[-1]])[0]
             novelty = library.nearest(z)
     status, alert, reasons = classify(assessment, guard, novelty, completeness)
+    severity = assessment.severity if assessment else "normal"
+    category = assessment.category if assessment else "none"
+    fast = transient_check(lives[-1], limits) if "n_readings" in readings else None
+    if fast is not None and fast.get("flagged"):
+        # A rapid transient seen in the full-rate data. It raises the severity; when the
+        # minute-level models saw nothing, it names the anomaly and marks the situation
+        # uncertain (the models' view and the high-frequency view disagree).
+        top = fast["sensors"][0]
+        reasons = [
+            f"rapid change within a minute: {top['sensor'].split('_')[0]} range "
+            f"{top['ratio']}x its usual threshold (high-frequency path)",
+            *reasons,
+        ]
+        if SEVERITY_RANK[fast["severity"]] > SEVERITY_RANK[severity]:
+            severity = fast["severity"]
+        if category == "none":
+            category = "rapid_transient"
+            if status == "known_operating":
+                status = "uncertain"
     return AnomalyResult(
         model_version=predictor.version,
         window_end=minutely.index[-1].isoformat(),
-        severity=assessment.severity if assessment else "normal",
+        severity=severity,
         status=status,
-        category=assessment.category if assessment else "none",
+        category=category,
         alert=alert,
         reasons=reasons,
         votes={
@@ -282,4 +317,5 @@ def assess(
             "nearest_known": novelty[2],
         },
         data_completeness=round(completeness, 3),
+        fast_path=fast,
     )

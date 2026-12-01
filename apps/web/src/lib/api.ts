@@ -277,6 +277,14 @@ export type AnomalyAssessment = {
   guard: { outside: boolean; detectors: Record<string, { score: number; threshold: number }> } | null;
   novelty: { distance: number; threshold: number; nearest_known: string } | null;
   data_completeness: number;
+  /** High-frequency path (within-minute ranges); inactive without high-frequency data. */
+  fast_path?: {
+    active: boolean;
+    flagged?: boolean;
+    severity?: AnomalySeverity;
+    reason?: string;
+    sensors?: { sensor: string; range: number; threshold: number; ratio: number; minute: string }[];
+  } | null;
 };
 
 export type AnomalyEpisode = {

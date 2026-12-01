@@ -251,3 +251,41 @@ Details: [ml/README.md](../ml/README.md).
 - 2.0 % per-minute false alarms; similar faults (bearing wear vs degradation) can't be told
   apart as "unseen"; worn gearboxes raise false "unseen" alerts (cause not established); the
   fast fault is caught ~22 min in as a known pattern, not flagged as out of distribution.
+
+## Between milestones 5 and 6 — engineering decisions
+
+### Decision 1: sensor-frequency alignment (hybrid architecture)
+- Raw readings stay in `machine_readings` untouched. One minute definition, SQL function
+  `minute_aggregates` (migration 0005) with a pandas twin, serves training and live inference.
+- Per metric and complete UTC minute: last reading (the model input), mean, min, max, sample
+  std and within-minute rate of change, plus `n_readings`. The in-progress minute is never
+  read; `since` is floored, so no partial minute is scored.
+- Models keep one value per minute: the last reading means the same at 1 reading/min
+  (historian) and ~60/min (live). This removes the M5 training/serving gap.
+- High-frequency path (`highfreq.py`): each sensor's within-minute range is compared with the
+  machine's own robust baseline. A rapid transient raises severity and is reported as
+  `rapid_transient` even when the minute-level models see nothing; predictions are unchanged.
+- Bundles record `aggregation_schema`; mismatched bundles are refused. The historian gained
+  `--step-s` so future training history can be sub-minute.
+- Compatibility evaluated before any retraining: training inputs identical (845,196 of 845,196
+  minutes); on healthy live minutes out-of-range M4 features fell 5.9 % → 2.0 % and M5
+  anomaly flags (health ≥ 0.9) 13.4 % → 2.8 % (training 1.6 %). No model retrained. Details
+  and caveats: [ml/README.md](../ml/README.md#compatibility-of-the-existing-models).
+- Tests: 25 ML tests (statistics, half-open UTC buckets, complete minutes only, leakage,
+  train/serve equality, sampling-rate skew, rapid dip caught, 10 quiet seeds, inactive on
+  historian data, earlier transient not masking a new one) and 3 database tests (schema,
+  SQL = pandas, inference reads complete minutes only).
+
+### Decision 2: stale drift records (local development database only)
+- 74 `drift_events` rows from scratch bundle `20261129T133349Z` (the rejected fleet-pooled
+  drift design, 2026-11-29 13:39 UTC) were identified by model version and details shape.
+- Verified before deleting: no foreign keys or rows reference them; the bundle is in no model
+  registry. Backed up (CSV + JSONL + checksums, git-ignored, with a restore command), then
+  deleted by exact id in one transaction that required exactly 74 rows.
+- Final state: 6 drift events, all current design (`details.reference`), from
+  `20261129T135513Z`. Anomaly episodes (10) and predictions (936) were left untouched.
+
+### Also fixed
+- `test_adwin_streams_raise_drift_events` used a fixed date that fell outside the API's
+  30-day window from 2026-12-01; it now uses a date relative to today.
+

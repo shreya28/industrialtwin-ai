@@ -47,6 +47,7 @@ from industrialtwin_ml.evaluate import (
     regression_score,
 )
 from industrialtwin_ml.features import FEATURE_COLUMNS, HIGH_LIMITED, validate_features
+from industrialtwin_ml.minutes import AGGREGATION_SCHEMA
 from industrialtwin_ml.models import (
     ALGORITHMS,
     classifier,
@@ -318,6 +319,12 @@ def train(
             "forecast_horizons_min": list(FORECAST_HORIZONS_MIN),
             # Raw history inference must be given for the features to match training.
             "history_min": TREND_WINDOW_MIN,
+            # What one input row is (minutes.py): inference refuses other definitions.
+            "input": {
+                "resolution": "1min",
+                "value": "last reading of each complete minute",
+                "aggregation_schema": AGGREGATION_SCHEMA,
+            },
         },
         "feature_columns": FEATURE_COLUMNS,
         "feature_ranges": ranges,

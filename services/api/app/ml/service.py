@@ -16,15 +16,15 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from industrialtwin_ml.config import METRICS
+from industrialtwin_ml.minutes import MINUTE_COLUMNS
 from industrialtwin_ml.predict import BundleError, Prediction, Predictor, find_bundle
 from industrialtwin_ml.train import metrics_view
-from sqlalchemy import Interval, func, literal, literal_column, select
+from sqlalchemy import text
 
 from app.db.session import get_sessionmaker
 from app.ml.intelligence import IntelligenceService, MachineCycle, machine_limits
 from app.ml.views import to_out
-from app.models import MachinePrediction, MachineReading
+from app.models import MachinePrediction
 from app.telemetry.hub import Hub
 from app.telemetry.registry import MachineInfo, MachineRegistry
 
@@ -105,33 +105,24 @@ class PredictionService:
     # --- prediction -----------------------------------------------------------------------
 
     async def _recent(self, asset_id: uuid.UUID, now: datetime, window: timedelta) -> pd.DataFrame:
-        """Per-minute means of the window, averaged in SQL. The model works on minute means
-        anyway, and live machines report at 1 Hz: this reads ~60x fewer rows."""
-        minute = func.date_bin(
-            literal(timedelta(minutes=1), Interval()),
-            MachineReading.time,
-            literal_column("TIMESTAMPTZ '2000-01-01'"),
-        ).label("minute")
-        averages = [func.avg(getattr(MachineReading, m)).label(m) for m in METRICS]
-        # Simulator ground truth (NULL for real hardware): only used to monitor concept drift.
-        averages.append(func.avg(MachineReading.sim_health).label("sim_health"))
+        """The window's complete minutes, from ``minute_aggregates`` (migration 0005): the
+        same function the training loader uses, so live inputs match training inputs. Per
+        metric: the last reading (model input) plus within-minute mean/min/max/std/rate of
+        change (high-frequency path). Raw readings stay in ``machine_readings``."""
         async with get_sessionmaker()() as session:
-            rows = (
-                await session.execute(
-                    select(minute, *averages)
-                    .where(
-                        MachineReading.asset_id == asset_id,
-                        MachineReading.time >= now - window,
-                    )
-                    .group_by(minute)
-                    .order_by(minute)
-                )
-            ).all()
-        frame = pd.DataFrame(rows, columns=["time", *METRICS, "sim_health"])
+            result = await session.execute(
+                text("SELECT * FROM minute_aggregates(:asset, :since, :until)"),
+                {"asset": asset_id, "since": now - window, "until": now},
+            )
+            rows = result.mappings().all()
+        frame = pd.DataFrame([dict(r) for r in rows], columns=["minute", *MINUTE_COLUMNS])
         if frame.empty:
-            return frame
-        frame["time"] = pd.to_datetime(frame["time"], utc=True)
-        return frame.set_index("time").astype(float)
+            return frame.set_index("minute")
+        frame["minute"] = pd.to_datetime(frame["minute"], utc=True)
+        frame = frame.set_index("minute")
+        numeric = [c for c in MINUTE_COLUMNS if c != "sim_scenario"]
+        frame[numeric] = frame[numeric].astype(float)
+        return frame
 
     async def infer_machine(self, machine: MachineInfo, now: datetime) -> MachineCycle | None:
         """One read of recent minute means -> M4 prediction and M5 assessment."""
@@ -148,7 +139,8 @@ class PredictionService:
 
         def infer() -> MachineCycle:
             # Model inputs never include ground truth: the predictor ignores sim_health.
-            inputs = readings.drop(columns=["sim_health"])
+            # Ground truth never reaches a model (predictors ignore it too).
+            inputs = readings.drop(columns=["sim_health", "sim_scenario"])
             return MachineCycle(
                 machine=machine,
                 readings=readings,

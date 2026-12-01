@@ -85,6 +85,7 @@ describe("labels", () => {
       "power",
       "mechanical_electrical",
       "data_quality",
+      "rapid_transient",
     ]) {
       expect(CATEGORY_LABEL[c]).toBeTruthy();
     }

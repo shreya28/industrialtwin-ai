@@ -116,3 +116,33 @@ def make_history(
         limits=LIMITS,
         readings=pd.concat(parts),
     )
+
+
+def make_live(
+    rng: np.random.Generator, start: pd.Timestamp, minutes: int, per_minute: int = 60
+) -> pd.DataFrame:
+    """A healthy machine reporting ``per_minute`` times a minute (live machines: ~1 Hz).
+
+    Each reading has the same noise as one reading of ``make_life`` (the one-per-minute
+    training history), so one reading per minute from here is distributed like training
+    data, while a minute *mean* is ~sqrt(per_minute) times less noisy.
+    """
+    n = minutes * per_minute
+    t = pd.date_range(start, periods=n, freq=pd.Timedelta(seconds=60 / per_minute), tz="UTC")
+    m = np.arange(n) / per_minute  # elapsed minutes
+    util = np.clip(0.7 + 0.1 * np.sin(m / 90) + rng.normal(0, 0.02, n), 0, 1)
+    wear = 1 - 0.95
+    return pd.DataFrame(
+        {
+            "temperature_c": 60 + 15 * util + 12 * wear + rng.normal(0, 0.4, n),
+            "vibration_mm_s": 1.3 * (1 + 2.5 * wear**1.5) + rng.normal(0, 0.05, n),
+            "pressure_bar": 4.0 * (1 - 0.1 * wear) + rng.normal(0, 0.02, n),
+            "current_a": 25 + 10 * util + 6 * wear + rng.normal(0, 0.3, n),
+            "power_kw": 12 + 5 * util + 3 * wear + rng.normal(0, 0.15, n),
+            "rpm": 2950 + rng.normal(0, 5, n),
+            "utilization_pct": util * 100,
+            "sim_health": 0.95,
+            "sim_scenario": None,
+        },
+        index=pd.DatetimeIndex(t, name="time"),
+    )
