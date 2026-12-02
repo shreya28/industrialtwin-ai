@@ -31,6 +31,8 @@ LOAD_RANGE = (20.0, 100.0)  # % utilisation the twin will simulate
 SPEED_RANGE = (0.55, 1.0)  # VFD speed command, fraction of rated (no overspeed)
 AMBIENT_RANGE = (-10.0, 50.0)
 MAX_HORIZON_MIN = 24 * 60
+# The VFD speed range in % of rated, rounded: 0.55 * 100 is 55.00000000000001 in floating point.
+SPEED_PCT_RANGE = (round(SPEED_RANGE[0] * 100, 6), round(SPEED_RANGE[1] * 100, 6))
 WHATIF_SCENARIOS = (
     Scenario.DEGRADATION,
     Scenario.BEARING_WEAR,
@@ -69,7 +71,7 @@ def controls(spec: MachineSpec) -> dict[str, Any]:
     return {
         "load_pct": {"min": LOAD_RANGE[0], "max": LOAD_RANGE[1], "unit": "%"},
         "speed_pct": (
-            {"min": SPEED_RANGE[0] * 100, "max": SPEED_RANGE[1] * 100, "unit": "% of rated"}
+            {"min": SPEED_PCT_RANGE[0], "max": SPEED_PCT_RANGE[1], "unit": "% of rated"}
             if spec.speed_control == "vfd"
             else None
         ),
@@ -85,8 +87,8 @@ def validate(spec: MachineSpec, point: OperatingPoint) -> None:
     if point.speed_pct is not None:
         if spec.speed_control != "vfd":
             raise TwinInputError(f"{spec.machine_id} is fixed-speed: speed cannot be set")
-        if not SPEED_RANGE[0] * 100 <= point.speed_pct <= SPEED_RANGE[1] * 100:
-            raise TwinInputError(f"speed_pct must be within {[r * 100 for r in SPEED_RANGE]}")
+        if not SPEED_PCT_RANGE[0] <= point.speed_pct <= SPEED_PCT_RANGE[1]:
+            raise TwinInputError(f"speed_pct must be within {list(SPEED_PCT_RANGE)}")
     if point.ambient_c is not None and not AMBIENT_RANGE[0] <= point.ambient_c <= AMBIENT_RANGE[1]:
         raise TwinInputError(f"ambient_c must be within {AMBIENT_RANGE}")
 
@@ -164,6 +166,7 @@ def simulate(
 
 
 __all__ = [
+    "SPEED_PCT_RANGE",
     "AbnormalCondition",
     "OperatingPoint",
     "TwinInputError",

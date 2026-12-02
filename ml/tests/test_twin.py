@@ -17,14 +17,26 @@ from industrialtwin_ml.predict import Predictor
 from industrialtwin_ml.synthetic import make_history
 from industrialtwin_ml.train import train
 from industrialtwin_ml.twin.optimize import OBJECTIVES, Weights, optimize, pareto_front
-from industrialtwin_ml.twin.outcomes import compare, model_outlook, summarize
+from industrialtwin_ml.twin.outcomes import (
+    EXTRAPOLATION_SOURCE,
+    MAX_OUT_OF_RANGE,
+    PROXIMITY_SOURCE,
+    compare,
+    downtime_risk,
+    model_in_range,
+    model_outlook,
+    summarize,
+)
 from industrialtwin_ml.twin.recommend import recommendations
 from industrialtwin_ml.twin.whatif import (
+    SPEED_PCT_RANGE,
     AbnormalCondition,
     OperatingPoint,
     TwinInputError,
+    controls,
     expected_output,
     simulate,
+    validate,
 )
 
 FLEET = load_fleet(Path(__file__).resolve().parents[2] / "services/simulator/fleet.json")
@@ -304,11 +316,43 @@ def test_model_outlook_and_model_risk_in_the_optimiser(predictor: Predictor) -> 
         start=T0,
         predictor=predictor,
     )
-    assert result["risk_source"] == "failure-risk model"
-    assert result["best"]["risk_source"] == "failure-risk model"
-    assert result["best"]["outlook"]["available"]
+    best = result["best"]
+    assert best["outlook"]["available"]
+    # Every finalist is scored the same way: by the model, or (if any point is outside its
+    # training range) by alarm proximity.
+    sources = {c["risk_source"] for c in [*result["finalists"], best, result["baseline"]]}
+    assert sources == {result["risk_source"]}
+    assert result["risk_source"] in ("failure-risk model", EXTRAPOLATION_SOURCE)
+    if not model_in_range(best["outlook"]):
+        assert result["risk_source"] == EXTRAPOLATION_SOURCE
+        assert best["objectives"]["downtime_risk"] == pytest.approx(
+            min(1.0, best["summary"]["limits"]["alarm_proximity"]), abs=1e-4
+        )
+
+
+def test_downtime_risk_ignores_an_extrapolating_model() -> None:
+    limits = {"alarm_proximity": 0.4}
+    inside = {"available": True, "failure_risk": 0.9, "out_of_range_features": 0.0}
+    outside = {**inside, "out_of_range_features": MAX_OUT_OF_RANGE + 0.01}
+    assert downtime_risk(inside, limits) == (0.9, "failure-risk model")
+    assert downtime_risk(outside, limits) == (0.4, EXTRAPOLATION_SOURCE)
+    assert downtime_risk({"available": False}, limits) == (0.4, PROXIMITY_SOURCE)
+    # A caller deciding for a whole set overrides the per-point check.
+    assert downtime_risk(inside, limits, use_model=False)[0] == 0.4
 
 
 def test_model_outlook_without_a_model_says_so() -> None:
     out = model_outlook(None, SPECS["PMP-101"], OperatingPoint(72), start_health=1, start=T0)
     assert out == {"available": False, "reason": "no trained model is loaded"}
+
+
+def test_speed_range_edges_are_exact_percentages() -> None:
+    # 0.55 * 100 is 55.00000000000001 in floating point; the published range and the
+    # check must agree, so the slider's minimum is accepted.
+    vfd = next(m for m in FLEET.machines if m.speed_control == "vfd")
+    assert SPEED_PCT_RANGE == (55.0, 100.0)
+    assert controls(vfd)["speed_pct"]["min"] == 55.0
+    validate(vfd, OperatingPoint(80, speed_pct=55))
+    validate(vfd, OperatingPoint(80, speed_pct=100))
+    with pytest.raises(TwinInputError):
+        validate(vfd, OperatingPoint(80, speed_pct=54.9))

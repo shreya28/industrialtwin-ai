@@ -26,7 +26,7 @@ from industrialtwin_common.physics import MachineModel
 from industrialtwin_ml.twin.outcomes import rated_reference
 from industrialtwin_ml.twin.whatif import (
     LOAD_RANGE,
-    SPEED_RANGE,
+    SPEED_PCT_RANGE,
     OperatingPoint,
     expected_output,
     output_fraction,
@@ -63,10 +63,10 @@ def levers(spec: MachineSpec) -> tuple[str, ...]:
 def demand_range(spec: MachineSpec) -> tuple[float, float]:
     """Output fractions the machine can deliver, with margin, for demand profiles."""
     lo_ctl = OperatingPoint(
-        LOAD_RANGE[0], SPEED_RANGE[0] * 100 if spec.speed_control == "vfd" else None
+        LOAD_RANGE[0], SPEED_PCT_RANGE[0] if spec.speed_control == "vfd" else None
     )
     hi_ctl = OperatingPoint(
-        LOAD_RANGE[1], SPEED_RANGE[1] * 100 if spec.speed_control == "vfd" else None
+        LOAD_RANGE[1], SPEED_PCT_RANGE[1] if spec.speed_control == "vfd" else None
     )
     lo, hi = expected_output(spec, lo_ctl), expected_output(spec, hi_ctl)
     return lo + 0.1 * (hi - lo), lo + 0.75 * (hi - lo)
@@ -112,11 +112,7 @@ class SafetyShield:
         load, speed = requested
         prev_load, prev_speed = previous
         new_load = float(np.clip(load, *LOAD_RANGE))
-        new_speed = (
-            None
-            if speed is None
-            else float(np.clip(speed, SPEED_RANGE[0] * 100, SPEED_RANGE[1] * 100))
-        )
+        new_speed = None if speed is None else float(np.clip(speed, *SPEED_PCT_RANGE))
         new_load = float(
             np.clip(new_load, prev_load - MAX_LOAD_CHANGE, prev_load + MAX_LOAD_CHANGE)
         )
@@ -342,7 +338,7 @@ def action_to_controls(spec: MachineSpec, action: np.ndarray, current: Controls)
     if "load" in values:
         load = LOAD_RANGE[0] + (values["load"] + 1) / 2 * (LOAD_RANGE[1] - LOAD_RANGE[0])
     if "speed" in values:
-        lo, hi = (r * 100 for r in SPEED_RANGE)
+        lo, hi = SPEED_PCT_RANGE
         speed = round(float(lo + (values["speed"] + 1) / 2 * (hi - lo)), 6)
     load = round(float(load), 6)
     return load, None if spec.speed_control != "vfd" else speed

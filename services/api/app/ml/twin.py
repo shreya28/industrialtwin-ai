@@ -21,7 +21,7 @@ from typing import Any, Literal
 from industrialtwin_common.fleet import Fleet, MachineSpec, load_fleet
 from industrialtwin_ml.predict import Predictor
 from industrialtwin_ml.twin.control import NumpyPolicy
-from industrialtwin_ml.twin.whatif import SPEED_RANGE, OperatingPoint
+from industrialtwin_ml.twin.whatif import OperatingPoint
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -148,18 +148,9 @@ class TwinService:
             return None
 
 
-def speed_curve_pct(load_pct: float) -> float:
-    """The VFD's load-following speed (% of rated) used when no speed is set."""
-    return round(100 * (SPEED_RANGE[0] + (1 - SPEED_RANGE[0]) * load_pct / 100), 2)
-
-
 async def run_in_thread[T](fn: Any, *args: Any, **kwargs: Any) -> T:
     result: T = await asyncio.to_thread(fn, *args, **kwargs)
     return result
-
-
-def model_version(predictor: Predictor | None) -> str | None:
-    return predictor.version if predictor is not None else None
 
 
 __all__ = [
@@ -168,7 +159,5 @@ __all__ = [
     "MachineContext",
     "TwinService",
     "TwinUnavailableError",
-    "model_version",
     "run_in_thread",
-    "speed_curve_pct",
 ]

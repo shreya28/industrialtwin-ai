@@ -166,11 +166,38 @@ def model_outlook(
     }
 
 
-def downtime_risk(outlook: dict[str, Any], limits: dict[str, Any]) -> tuple[float, str]:
-    """(risk 0..1, source). Model failure risk when available, otherwise alarm proximity."""
-    if outlook.get("available"):
-        return float(outlook["failure_risk"]), "failure-risk model"
-    return float(min(1.0, max(0.0, limits["alarm_proximity"]))), "alarm-limit proximity"
+# Above this share of features outside the training 1-99 % range the failure-risk model
+# is extrapolating (operating points it never saw), so its score is not used for ranking.
+MAX_OUT_OF_RANGE = 0.05
+MODEL_SOURCE = "failure-risk model"
+PROXIMITY_SOURCE = "alarm-limit proximity"
+EXTRAPOLATION_SOURCE = (
+    "alarm-limit proximity (the failure-risk model's inputs fall outside its training range "
+    "at these points, so its score is not used)"
+)
+
+
+def model_in_range(outlook: dict[str, Any]) -> bool:
+    """True when the model outlook exists and its inputs are inside the training range."""
+    return bool(outlook.get("available")) and (
+        float(outlook.get("out_of_range_features") or 0.0) <= MAX_OUT_OF_RANGE
+    )
+
+
+def downtime_risk(
+    outlook: dict[str, Any], limits: dict[str, Any], *, use_model: bool | None = None
+) -> tuple[float, str]:
+    """(risk 0..1, source). The model's failure risk when it is usable, else alarm proximity.
+
+    ``use_model`` lets a caller decide once for a set of points so their scores stay
+    comparable; by default the outlook's own range check decides.
+    """
+    if use_model is None:
+        use_model = model_in_range(outlook)
+    if use_model:
+        return float(outlook["failure_risk"]), MODEL_SOURCE
+    source = EXTRAPOLATION_SOURCE if outlook.get("available") else PROXIMITY_SOURCE
+    return float(min(1.0, max(0.0, limits["alarm_proximity"]))), source
 
 
 @dataclass(frozen=True)
@@ -203,10 +230,15 @@ def compare(base: dict[str, Any], mod: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = [
+    "EXTRAPOLATION_SOURCE",
+    "MAX_OUT_OF_RANGE",
+    "MODEL_SOURCE",
+    "PROXIMITY_SOURCE",
     "compare",
     "downtime_risk",
     "health_stress",
     "limit_status",
+    "model_in_range",
     "model_outlook",
     "rated_reference",
     "summarize",

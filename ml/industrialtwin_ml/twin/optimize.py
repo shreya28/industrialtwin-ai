@@ -28,10 +28,16 @@ import numpy as np
 from industrialtwin_common.fleet import MachineSpec
 
 from industrialtwin_ml.predict import Predictor
-from industrialtwin_ml.twin.outcomes import downtime_risk, model_outlook, summarize
+from industrialtwin_ml.twin.outcomes import (
+    PROXIMITY_SOURCE,
+    downtime_risk,
+    model_in_range,
+    model_outlook,
+    summarize,
+)
 from industrialtwin_ml.twin.whatif import (
     LOAD_RANGE,
-    SPEED_RANGE,
+    SPEED_PCT_RANGE,
     OperatingPoint,
     TwinInputError,
     expected_output,
@@ -71,7 +77,7 @@ class Candidate:
     output_pct: float
     feasible: bool
     violations: list[str]
-    risk_source: str = "alarm-limit proximity"
+    risk_source: str = PROXIMITY_SOURCE
     pareto: bool = False
     score: float | None = None
     outlook: dict[str, Any] | None = None
@@ -118,7 +124,7 @@ def grid(spec: MachineSpec, current: OperatingPoint, demand_pct: float) -> list[
     machines vary both. Points that meet the demand exactly are added to the grid."""
     amb, demand = current.ambient_c, demand_pct / 100
     loads = list(np.arange(LOAD_RANGE[0], LOAD_RANGE[1] + 1e-9, LOAD_STEP))
-    speeds = list(np.arange(SPEED_RANGE[0] * 100, SPEED_RANGE[1] * 100 + 1e-9, SPEED_STEP))
+    speeds = list(np.arange(SPEED_PCT_RANGE[0], SPEED_PCT_RANGE[1] + 1e-9, SPEED_STEP))
     points: list[OperatingPoint] = []
     if spec.speed_control != "vfd":
         exact = _solve_load(spec, None, demand, amb)
@@ -127,7 +133,7 @@ def grid(spec: MachineSpec, current: OperatingPoint, demand_pct: float) -> list[
         ]
     elif spec.affinity_load:  # output = speed
         exact_speed = demand * 100 + 0.01
-        if SPEED_RANGE[0] * 100 <= exact_speed <= SPEED_RANGE[1] * 100:
+        if SPEED_PCT_RANGE[0] <= exact_speed <= SPEED_PCT_RANGE[1]:
             speeds.append(exact_speed)
         points = [OperatingPoint(current.load_pct, float(s), amb) for s in speeds]
     else:
@@ -271,13 +277,19 @@ def optimize(
     # Stage 2: the failure-risk model on the leading Pareto points and the current point.
     shortlist = sorted(front, key=lambda c: c.score or 0.0)[:MODEL_EVALS]
     finalists = [*shortlist, baseline]
+    # The model scores every finalist or none, so their risks stay on one scale.
+    risk_source = PROXIMITY_SOURCE
     if predictor is not None:
         for c in finalists:
             c.outlook = model_outlook(
                 predictor, spec, c.point, start_health=start_health, start=start, seed=seed
             )
-            risk, source = downtime_risk(c.outlook, c.summary["limits"])
-            c.objectives["downtime_risk"], c.risk_source = risk, source
+        use_model = all(model_in_range(c.outlook or {}) for c in finalists)
+        for c in finalists:
+            risk, risk_source = downtime_risk(
+                c.outlook or {}, c.summary["limits"], use_model=use_model
+            )
+            c.objectives["downtime_risk"], c.risk_source = risk, risk_source
     score(finalists, weights)
     ranked = sorted((c for c in finalists if c.feasible), key=lambda c: c.score or 0.0)
     best = ranked[0] if ranked else None
@@ -298,7 +310,7 @@ def optimize(
         "best": best.to_dict(detail=True) if best is not None else None,
         "recommend_change": improves,
         "weighted_gain_pct": round(gain, 2),
-        "risk_source": "failure-risk model" if predictor is not None else "alarm-limit proximity",
+        "risk_source": risk_source,
     }
 
 

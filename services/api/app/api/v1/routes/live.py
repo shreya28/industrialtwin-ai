@@ -8,7 +8,7 @@ Events (JSON, one per frame):
     {"type": "simulator", "status": {...}}
     {"type": "heartbeat", "time"}
 
-Clients should load a snapshot over REST first, then apply events. No auth yet (M6).
+Clients should load a snapshot over REST first, then apply events. No auth yet (M7).
 """
 
 import asyncio
