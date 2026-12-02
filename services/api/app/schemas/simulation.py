@@ -71,7 +71,14 @@ class OptimizeRequest(BaseModel):
         default=None, description="Default: the machine's current operating point"
     )
     start_health: float | None = Field(default=None, ge=0.1, le=1.0)
-    use_model: bool = Field(default=True, description="Score risk with the failure-risk model")
+    use_model: bool = Field(
+        default=False,
+        description=(
+            "Score downtime risk with the failure-risk model instead of alarm-limit proximity. "
+            "Off by default: on twin runs the model's scores are volatile and disagree with "
+            "its live scores, and it is ignored where its inputs leave the training range."
+        ),
+    )
     save: bool = False
     name: str | None = Field(default=None, max_length=120)
 

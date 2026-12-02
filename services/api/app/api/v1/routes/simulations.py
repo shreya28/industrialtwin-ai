@@ -331,7 +331,7 @@ async def machine_recommendations(
         health=ctx.health,
         demand_pct=demand_pct,
         weights=Weights(),
-        use_model=True,
+        use_model=False,  # alarm proximity; see OptimizeRequest.use_model
     )
     return Recommendations(
         note=SIMULATED_NOTE,

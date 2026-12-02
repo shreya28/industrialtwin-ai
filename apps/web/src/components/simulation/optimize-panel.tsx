@@ -36,7 +36,7 @@ const WEIGHTS: { key: keyof Weights; label: string; hint: string }[] = [
   { key: "energy", label: "Energy", hint: "mean electrical power" },
   { key: "health", label: "Machine health", hint: "health stress index" },
   { key: "efficiency", label: "Operational efficiency", hint: "energy per unit of output" },
-  { key: "risk", label: "Downtime risk", hint: "failure-risk model inside its training range, else alarm proximity" },
+  { key: "risk", label: "Downtime risk", hint: "alarm-limit proximity (or the failure-risk model, below)" },
 ];
 
 const OBJECTIVE_COLUMNS = [
@@ -70,7 +70,7 @@ export function OptimizePanel({
 }) {
   const [demand, setDemand] = useState<number>(Math.round(params.current_output_pct * 10) / 10);
   const [weights, setWeights] = useState<Weights>({ energy: 1, health: 1, efficiency: 1, risk: 1 });
-  const [useModel, setUseModel] = useState(true);
+  const [useModel, setUseModel] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<OptimizeResult | null>(null);
@@ -146,7 +146,8 @@ export function OptimizePanel({
           ))}
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={useModel} onChange={(e) => setUseModel(e.target.checked)} />
-            Score downtime risk with the failure-risk model
+            Score downtime risk with the failure-risk model (experimental: its scores on twin
+            runs are volatile; ignored where its inputs leave the training range)
             {!params.model_available && (
               <span className="text-muted-foreground">(none loaded)</span>
             )}
