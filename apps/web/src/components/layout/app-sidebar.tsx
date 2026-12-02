@@ -3,6 +3,7 @@ import {
   Activity,
   Boxes,
   BrainCircuit,
+  FlaskConical,
   LayoutDashboard,
   ScanSearch,
   SlidersHorizontal,
@@ -27,6 +28,7 @@ export const NAV: NavItem[] = [
   { label: "Simulator", href: "/simulator", icon: SlidersHorizontal, available: true },
   { label: "AI Insights", href: "/insights", icon: BrainCircuit, available: true },
   { label: "Anomalies", href: "/anomalies", icon: ScanSearch, available: true },
+  { label: "Simulation Lab", href: "/simulation", icon: FlaskConical, available: true },
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
 ];
 

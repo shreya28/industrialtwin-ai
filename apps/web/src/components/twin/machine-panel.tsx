@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import { StatusBadge } from "@/components/anomalies/badges";
 import { RiskBadge } from "@/components/predictions/risk-badge";
+import { MachineRecommendations } from "@/components/simulation/machine-recommendations";
+import { SimTag } from "@/components/simulation/shared";
 import { StateBadge } from "@/components/telemetry/state-badge";
 import { Sparkline } from "@/components/twin/sparkline";
 import {
@@ -272,6 +274,17 @@ export function MachinePanel({
             AI Insights
           </Link>
         </p>
+      </section>
+
+      <section
+        aria-label="Simulated optimisation"
+        className="space-y-2 rounded-md border border-dashed border-accent/50 bg-background/40 p-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold">Twin simulation</h3>
+          <SimTag />
+        </div>
+        <MachineRecommendations machineId={machine.id} compact />
       </section>
 
       <div className="grid grid-cols-2 gap-2">

@@ -109,9 +109,11 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: ml/pyproject.toml
+      # The rl extra (Stable-Baselines3) with CPU-only PyTorch, for the RL training tests.
       - run: >-
           pip install --config-settings editable_mode=compat
-          -e ../libs/python/industrialtwin-common -e ".[dev]"
+          --extra-index-url https://download.pytorch.org/whl/cpu
+          -e ../libs/python/industrialtwin-common -e ".[dev,rl]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy industrialtwin_ml tests

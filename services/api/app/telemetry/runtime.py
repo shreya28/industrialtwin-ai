@@ -16,6 +16,7 @@ from industrialtwin_common.topics import (
 
 from app.core.config import Settings
 from app.ml.service import PredictionService
+from app.ml.twin import TwinService
 from app.telemetry.hub import Hub
 from app.telemetry.ingest import IngestService
 from app.telemetry.registry import MachineRegistry
@@ -62,6 +63,8 @@ class TelemetryRuntime:
             window_min=settings.prediction_window_min,
             drift_interval_s=settings.drift_interval_s,
         )
+        #: Milestone 6: the digital twin (simulation only; no machine control).
+        self.twin = TwinService(settings.fleet_file, self.predictions)
         self._tasks: list[asyncio.Task[None]] = []
 
     async def _route(self, topic: str, payload: bytes) -> None:

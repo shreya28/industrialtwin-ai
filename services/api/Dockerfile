@@ -21,7 +21,11 @@ RUN pip install /libs/industrialtwin-common
 
 COPY ml/pyproject.toml ml/README.md /libs/industrialtwin-ml/
 COPY ml/industrialtwin_ml /libs/industrialtwin-ml/industrialtwin_ml
-RUN pip install /libs/industrialtwin-ml
+# ML_EXTRAS=rl adds Stable-Baselines3 + CPU PyTorch for training the RL agents (the
+# rl-trainer service). The API itself runs trained policies with numpy and does not need it.
+ARG ML_EXTRAS=""
+RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+    "/libs/industrialtwin-ml${ML_EXTRAS:+[$ML_EXTRAS]}"
 
 COPY services/api/pyproject.toml services/api/README.md ./
 COPY services/api/app ./app

@@ -364,6 +364,293 @@ export type ModelRegistry = {
   rules: string[];
 };
 
+// --- Simulation lab (services/api/app/schemas/simulation.py) ---------------------------
+// Every result is a digital-twin simulation; physical machine control is disabled.
+
+export const TWIN_SCENARIOS = [
+  "degradation",
+  "bearing_wear",
+  "overheating",
+  "pressure_drop",
+  "power_surge",
+] as const;
+export type TwinScenario = (typeof TWIN_SCENARIOS)[number];
+
+export type OperatingPoint = {
+  load_pct: number;
+  speed_pct: number | null;
+  ambient_c: number | null;
+};
+
+type Envelope = { simulated: true; physical_control: "disabled"; note: string };
+
+export type TwinContext = {
+  current: OperatingPoint;
+  current_source: "latest reading" | "nameplate" | "request";
+  reading_at: string | null;
+  start_health: number;
+  health_source: "latest prediction" | "nameplate" | "request";
+  prediction_at: string | null;
+};
+
+export type Range = { min: number; max: number; unit: string };
+
+export type MachineParameters = Envelope & {
+  machine_id: string;
+  machine_tag: string;
+  machine_type: MachineType;
+  speed_control: "vfd" | "fixed";
+  nameplate: Record<string, string | number | boolean>;
+  controls: {
+    load_pct: Range;
+    speed_pct: Range | null;
+    ambient_c: Range;
+    scenarios: TwinScenario[];
+    max_horizon_min: number;
+    levers: ("load" | "speed")[];
+  };
+  context: TwinContext;
+  current_output_pct: number;
+  rl_policy_available: boolean;
+  model_available: boolean;
+};
+
+export type Delta = {
+  baseline: number | null;
+  modified: number | null;
+  change: number | null;
+  change_pct: number | null;
+};
+
+export type SeriesRow = {
+  minute: number;
+  temperature_c: number;
+  vibration_mm_s: number;
+  pressure_bar: number;
+  rpm: number;
+  power_kw: number;
+  current_a: number;
+  health: number;
+  output_frac: number;
+};
+
+export type RunSummary = {
+  minutes: number;
+  metrics: Record<string, { mean: number; min: number; max: number }>;
+  energy_kwh: number;
+  mean_power_kw: number | null;
+  output_pct: number;
+  energy_per_output_kwh: number | null;
+  health_start: number;
+  health_end: number;
+  health_stress: { index: number; thermal_ageing: number; vibration: number };
+  limits: {
+    alarm_proximity: number;
+    sensors: Record<string, { minutes_beyond_warning: number; minutes_beyond_alarm: number }>;
+  };
+};
+
+export type ModelOutlook =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      model_version: string;
+      failure_risk: number;
+      failure_risk_level: RiskLevel;
+      degradation: number;
+      anomaly_severity: string | null;
+      anomaly_status: string | null;
+      out_of_range_features: string[];
+    };
+
+export type WhatIfRun = {
+  point: OperatingPoint;
+  expected_output_pct: number;
+  summary: RunSummary;
+  series: SeriesRow[];
+};
+
+export type WhatIfResult = Envelope & {
+  machine_id: string;
+  machine_tag: string;
+  context: TwinContext;
+  horizon_min: number;
+  model_version: string | null;
+  run_id: string | null;
+  result: {
+    baseline: WhatIfRun;
+    modified: WhatIfRun;
+    comparison: Record<string, Delta>;
+    condition: {
+      scenario: TwinScenario;
+      intensity: number;
+      start_min: number;
+      applies_to: "modified" | "both";
+    } | null;
+    model_outlook?: { baseline: ModelOutlook; modified: ModelOutlook; note: string };
+  };
+};
+
+export type Objectives = {
+  energy_kw: number;
+  health_stress: number;
+  energy_per_output: number;
+  downtime_risk: number;
+};
+
+export type Candidate = {
+  point: OperatingPoint;
+  objectives: Objectives;
+  output_pct: number;
+  feasible: boolean;
+  violations: string[];
+  risk_source: string;
+  pareto: boolean;
+  score: number | null;
+};
+
+export type Recommendation = {
+  kind: "optimize" | "keep" | "constraint";
+  title: string;
+  actions: string[];
+  why: string[];
+  expected: Record<
+    string,
+    { current: number; recommended: number; change: number; change_pct?: number | null; unit: string }
+  >;
+  simulated: true;
+  note: string;
+};
+
+export type Weights = { energy: number; health: number; efficiency: number; risk: number };
+
+export type OptimizeResult = Envelope & {
+  machine_id: string;
+  machine_tag: string;
+  context: TwinContext;
+  demand_pct: number;
+  weights: Weights;
+  model_version: string | null;
+  run_id: string | null;
+  recommendations: Recommendation[];
+  result:
+    | {
+        status: "ok";
+        evaluated: number;
+        feasible: number;
+        pareto: Candidate[];
+        finalists: Candidate[];
+        baseline: Candidate;
+        best: Candidate | null;
+        recommend_change: boolean;
+        weighted_gain_pct: number;
+        risk_source: string;
+      }
+    | { status: "infeasible"; detail: string; baseline: Candidate; evaluated: number };
+};
+
+export type MachineRecommendations = Envelope & {
+  machine_id: string;
+  machine_tag: string;
+  context: TwinContext;
+  demand_pct: number;
+  items: Recommendation[];
+  weighted_gain_pct: number | null;
+  model_version: string | null;
+};
+
+export type Controller = "rl" | "demand_following" | "nominal";
+
+export type EpisodeStep = {
+  minute: number;
+  demand: number;
+  output: number;
+  load_pct: number;
+  speed_pct: number | null;
+  power_kw: number;
+  max_temperature_c: number;
+  max_vibration_mm_s: number;
+};
+
+export type EpisodeMetric =
+  | "reward"
+  | "energy_kwh"
+  | "demand_served_pct"
+  | "unmet_output_h"
+  | "warning_minutes"
+  | "alarm_minutes"
+  | "mean_stress"
+  | "shield_interventions";
+
+export type Episode = Record<EpisodeMetric, number> & { seed: number; trace: EpisodeStep[] };
+
+export type PairedDiff = { mean: number; ci95: [number, number] | null; pct_of_baseline: number | null };
+
+export type RlTrainingReport = {
+  machine_id: string;
+  machine_type: string;
+  levers: string[];
+  algorithm: string;
+  timesteps: number;
+  seed: number;
+  train_seconds: number;
+  trained_at: string;
+  note: string;
+  evaluation: {
+    episodes: number;
+    seeds: number[];
+    summary: Record<Controller, Record<EpisodeMetric, { mean: number; std: number }>>;
+    rl_minus_baseline: Record<"demand_following" | "nominal", Record<string, PairedDiff>>;
+    example: Record<Controller, EpisodeStep[]>;
+  };
+};
+
+export type RlReport<R> = Envelope & { machine_id: string; machine_tag: string; report: R };
+
+export type SimulationRunSummary = {
+  id: string;
+  machine_id: string;
+  machine_tag: string | null;
+  kind: "what_if" | "optimization";
+  name: string;
+  created_at: string;
+  model_version: string | null;
+  headline: Record<string, unknown>;
+};
+
+export type SimulationRun = SimulationRunSummary & {
+  simulated: true;
+  physical_control: "disabled";
+  parameters: Record<string, unknown>;
+  result: Record<string, unknown>;
+};
+
+export type WhatIfRequest = {
+  machine_id: string;
+  modified: OperatingPoint;
+  baseline?: OperatingPoint | null;
+  condition?: {
+    scenario: TwinScenario;
+    intensity: number;
+    start_min: number;
+    applies_to: "modified" | "both";
+  } | null;
+  horizon_min: number;
+  include_model_outlook?: boolean;
+  save?: boolean;
+  name?: string | null;
+};
+
+export type OptimizeRequest = {
+  machine_id: string;
+  demand_pct?: number | null;
+  current?: OperatingPoint | null;
+  weights: Weights;
+  use_model?: boolean;
+  save?: boolean;
+  name?: string | null;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -397,6 +684,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, res.status);
   }
+  if (res.status === 204) return null as T; // no content (DELETE)
   return (await res.json()) as T;
 }
 
@@ -458,6 +746,39 @@ export const api = {
       get<DriftEvent[]>(`/api/v1/drift/events?hours=${hours}&limit=500`, signal),
   },
   registry: (signal?: AbortSignal) => get<ModelRegistry>("/api/v1/models", signal),
+  simulations: {
+    parameters: (id: string, signal?: AbortSignal) =>
+      get<MachineParameters>(
+        `/api/v1/simulations/machines/${encodeURIComponent(id)}/parameters`,
+        signal,
+      ),
+    whatIf: (body: WhatIfRequest) => post<WhatIfResult>("/api/v1/simulations/what-if", body),
+    optimize: (body: OptimizeRequest) =>
+      post<OptimizeResult>("/api/v1/simulations/optimize", body),
+    recommendations: (id: string, signal?: AbortSignal) =>
+      get<MachineRecommendations>(
+        `/api/v1/simulations/machines/${encodeURIComponent(id)}/recommendations`,
+        signal,
+      ),
+    rl: (id: string, signal?: AbortSignal) =>
+      get<RlReport<RlTrainingReport>>(
+        `/api/v1/simulations/machines/${encodeURIComponent(id)}/rl`,
+        signal,
+      ),
+    rlEpisode: (id: string, seed: number) =>
+      post<RlReport<{ seed: number; runs: Record<Controller, Episode> }>>(
+        `/api/v1/simulations/machines/${encodeURIComponent(id)}/rl/episode?seed=${seed}`,
+      ),
+    runs: (machineId?: string, signal?: AbortSignal) =>
+      get<SimulationRunSummary[]>(
+        `/api/v1/simulations/runs${machineId ? `?machine_id=${encodeURIComponent(machineId)}` : ""}`,
+        signal,
+      ),
+    run: (runId: string, signal?: AbortSignal) =>
+      get<SimulationRun>(`/api/v1/simulations/runs/${encodeURIComponent(runId)}`, signal),
+    deleteRun: (runId: string) =>
+      request<null>(`/api/v1/simulations/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }),
+  },
   simulator: {
     status: (signal?: AbortSignal) => get<SimulatorStatusOut>("/api/v1/simulator/status", signal),
     start: () => post<SimulatorStatusOut>("/api/v1/simulator/start"),

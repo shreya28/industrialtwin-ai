@@ -86,9 +86,12 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     restart: unless-stopped
-    environment: *api-env
+    environment:
+      <<: *api-env
+      FLEET_FILE: /fleet/fleet.json  # nameplate data for the digital twin (simulation lab)
     volumes:
       - models:/models  # writable: promotion and rollback update LATEST and registry.json
+      - ./services/simulator/fleet.json:/fleet/fleet.json:ro
     ports:
       - "${API_PORT:-8000}:8000"
     healthcheck:
@@ -157,6 +160,23 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  # One-shot (profile "ml"): train the reinforcement-learning control agents on the digital
+  # twin and evaluate them against the conventional baselines (simulation only).
+  rl-trainer:
+    profiles: ["ml"]
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+      args:
+        ML_EXTRAS: rl
+    environment:
+      RL_MACHINES: ${RL_MACHINES:-CMP-302 MTR-202 PMP-101 GBX-501}
+    volumes:
+      - models:/models
+      - ./services/simulator/fleet.json:/fleet/fleet.json:ro
+    command: ["sh", "-c", 'python -m industrialtwin_ml.twin.rl --fleet /fleet/fleet.json --out /models/rl --machines $$RL_MACHINES']
     restart: "no"
 
   web:

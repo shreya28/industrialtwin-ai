@@ -75,7 +75,7 @@ as the MQTT broker), then with the full Docker Compose stack (TimescaleDB, Mosqu
 - [ ] e2e job passing in GitHub Actions — pending (branch not pushed yet)
 
 ### Known limitations
-- No authentication on REST, WebSocket or MQTT (milestone 6).
+- No authentication on REST, WebSocket or MQTT (milestone 7).
 - WebSocket fan-out is per API process (multi-worker would need Redis pub/sub).
 - The mobile app shows platform health only; live machine views are not built yet.
 - The 3D twin is not yet driven by telemetry (milestone 5).
@@ -294,3 +294,87 @@ Details: [ml/README.md](../ml/README.md).
   like types with too little training data. Regression test added. CI E2E runs fit different
   machine types from run to run for the same reason (PR #5 loaded 34,945 of 35,974 readings).
 
+
+## Milestone 6 — Digital-twin simulation and optimisation ✅ (simulation only)
+
+Everything here runs on the twin, which is the simulator's own physics model. Physical machine
+control is disabled; no simulation endpoint publishes MQTT or calls the simulator gateway (a
+test makes the gateway raise if it is called). Details: [ml/README.md](../ml/README.md#milestone-6--digital-twin-simulation-and-optimisation).
+
+### Twin and what-if
+- [x] Physics moved unchanged to `industrialtwin_common.physics` (one-off output comparison
+  against `main` at the move; the simulator's physics tests run unchanged). Optional load target, VFD speed setpoint and
+  ambient controls (all off by default).
+- [x] What-if of current vs modified point with common random numbers; temperature,
+  vibration, pressure, RPM and power series; abnormal conditions; failure-risk model outlook.
+
+### Optimisation and recommendations
+- [x] Four objectives (energy, health stress, energy per output, downtime risk), demand and
+  warning-limit constraints, Pareto front, weighted choice, "keep" when the gain is < 1 %.
+- [x] Recommendations with actions, reasons (including objectives that get worse), expected
+  values and the source of the risk estimate; all marked simulated.
+- [x] Downtime risk is alarm-limit proximity by default. The failure-risk model is opt-in
+  (its twin scores disagreed with its live scores, e.g. CMP-301 0.98 vs 0.09) and is not used
+  where it would extrapolate (> 5 % of inputs outside its training range).
+
+### Reinforcement learning
+- [x] Gymnasium environment (passes `check_env`), safety shield for every controller,
+  demand-following and nominal baselines, PPO (Stable-Baselines3), numpy export so the API
+  needs no PyTorch; a test checks the numpy policy matches SB3's deterministic actions.
+- [x] Paired evaluation on 20 held-out shifts with 95 % intervals. Results below.
+
+| Machine | Levers | Train s | Energy kWh (RL / DF / nominal) | Demand served % (RL / DF / nominal) | Stress (RL / DF / nominal) | Warning min (RL / DF / nominal) |
+|---|---|---|---|---|---|---|
+| CMP-302 | load, speed | 275.6 | 196.6 / 200.3 / 182.2 | 97.0 / 95.0 / 82.1 | 0.308 / 0.646 / 0.527 | 1.4 / 40.1 / 0.0 |
+| MTR-202 | load, speed | 306.4 | 372.3 / 367.0 / 428.3 | 99.3 / 97.1 / 95.6 | 0.195 / 0.367 / 0.448 | 0.0 / 1.0 / 0.0 |
+| PMP-101 | speed | 170.9 | 60.7 / 58.1 / 88.2 | 98.1 / 99.9 / 99.9 | 0.297 / 0.287 / 0.495 | 0.0 / 0.0 / 0.0 |
+| GBX-501 | load | 133.9 | 115.1 / 102.0 / 126.1 | 99.7 / 96.9 / 99.1 | 0.768 / 0.717 / 0.815 | 0.0 / 0.0 / 0.0 |
+
+| Machine | Energy kWh: RL − DF (95 % CI) | Demand served %: RL − DF (95 % CI) | Stress: RL − DF (95 % CI) | Warning min: RL − DF (95 % CI) |
+|---|---|---|---|---|
+| CMP-302 | −3.7 [−6.4, −1.0] | +2.0 [1.4, 2.6] | −0.338 [−0.353, −0.323] | −38.8 [−51.4, −26.1] |
+| MTR-202 | +5.3 [2.3, 8.4] | +2.2 [1.9, 2.5] | −0.172 [−0.177, −0.166] | −1.0 [−3.0, 1.0] |
+| PMP-101 | +2.5 [1.2, 3.8] | −1.8 [−2.1, −1.6] | +0.010 [0.001, 0.019] | +0.0 [0.0, 0.0] |
+| GBX-501 | +13.1 [12.7, 13.5] | +2.8 [2.6, 3.0] | +0.051 [0.050, 0.052] | +0.0 [0.0, 0.0] |
+
+Per shift, mean over 20 held-out shifts; DF = demand-following. 150,000 PPO steps per machine,
+one training seed; training times are wall-clock in Docker on a laptop CPU with the dev stack running.
+
+What the numbers say:
+- **CMP-302 (load and speed):** RL used less energy than demand-following (−3.7 kWh per shift),
+  met more demand (+2.0 points) and spent 38.8 fewer minutes beyond a warning limit. Nominal
+  used less energy still, but met only 82 % of demand.
+- **MTR-202 (load and speed):** RL met more demand (+2.2 points) with lower stress, but used
+  more energy than demand-following (+5.3 kWh).
+- **PMP-101 (VFD speed only):** RL is worse than demand-following on energy (+2.5 kWh) and on
+  demand served (−1.8 points). A plausible reason, not tested: for an affinity-law pump,
+  following demand on the speed curve is already close to optimal.
+- **GBX-501 (load only):** RL met more demand (+2.8 points) but used 13 % more energy and ran
+  with slightly higher stress.
+
+So the agent is not better than a well-designed conventional controller in general: it wins
+clearly on one machine, trades energy for served demand on two, and loses on one.
+
+### API, storage and web
+- [x] `/api/v1/simulations`: parameters, what-if, optimise, recommendations, RL report and
+  episode, saved runs (list/get/delete). Migration 0006 `simulation_runs`, verified
+  upgrade → downgrade → upgrade.
+- [x] `/simulation` Simulation Lab (What-if, Optimisation, RL control, Saved runs), a
+  recommendations section on machine pages, and a "Twin simulation" card in the 3D twin.
+- [x] `rl-trainer` compose service (profile `ml`); E2E smoke covers parameters, what-if,
+  recommendations, a short RL training run and the episode endpoint.
+
+### Found and fixed during live verification
+- Fixed-speed machines were described as "speed on drive curve"; now load only.
+- The what-if baseline was re-read at run time and could drift from the point on screen;
+  the UI now sends the displayed point. Same fix for the optimiser, where a drifted current
+  point produced a false "current point breaks a constraint".
+- `0.55 * 100` is `55.00000000000001` in floating point, so the slider's minimum speed was
+  rejected (422). The range is now exact; regression test added.
+- The failure-risk model reported "downtime risk 94.6 % lower" for an untrained speed/load
+  combination. Fixed by the extrapolation rule and by making the model opt-in.
+
+### Known limitations
+- The twin generated the training data, so nothing here is evidence about a real machine.
+- The health-stress index ranks operating points; it is not a calibrated life model.
+- One RL training seed per machine; demand assumed observed and controls exact.

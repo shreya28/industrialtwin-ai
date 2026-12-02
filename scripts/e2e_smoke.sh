@@ -113,10 +113,35 @@ curl -fsS -o /dev/null "$API/api/v1/anomalies" || fail "GET /anomalies failed"
 curl -fsS -o /dev/null "$API/api/v1/anomalies/latest" || fail "GET /anomalies/latest failed"
 curl -fsS -o /dev/null "$API/api/v1/drift/events" || fail "GET /drift/events failed"
 
-step "Web dashboard serves (monitoring, AI insights, anomalies)"
+step "Simulation lab: parameters, what-if, optimisation (simulated; no machine control)"
+MID=$(curl -fsS "$API/api/v1/machines?limit=100" \
+  | json "next(m['id'] for m in d['items'] if m['machine_id']=='CMP-302')")
+curl -fsS "$API/api/v1/simulations/machines/$MID/parameters" \
+  | json "d['simulated'] and d['physical_control']=='disabled' and d['model_available']" \
+  | grep -qx True || fail "simulation parameters missing or model not used"
+curl -fsS -X POST "$API/api/v1/simulations/what-if" -H 'content-type: application/json' \
+  -d "{\"machine_id\": \"$MID\", \"modified\": {\"load_pct\": 80, \"speed_pct\": 60}, \"horizon_min\": 60}" \
+  | json "len(d['result']['modified']['series'])==60 and d['result']['model_outlook']['modified']['available']" \
+  | grep -qx True || fail "what-if failed or did not use the failure-risk model"
+curl -fsS "$API/api/v1/simulations/machines/$MID/recommendations" \
+  | json "(d['items'][0]['kind'], d['items'][0]['actions'], d['weighted_gain_pct'])" \
+  || fail "recommendations failed"
+
+step "RL trainer: train a short PPO agent for one machine and serve it"
+docker compose --profile ml run --rm -e RL_MACHINES=PMP-101 rl-trainer \
+  sh -c 'python -m industrialtwin_ml.twin.rl --fleet /fleet/fleet.json --out /models/rl --machines $RL_MACHINES --timesteps 4000 --eval-episodes 3' \
+  || fail "RL training failed"
+PMP=$(curl -fsS "$API/api/v1/machines?limit=100" \
+  | json "next(m['id'] for m in d['items'] if m['machine_id']=='PMP-101')")
+curl -fsS -X POST "$API/api/v1/simulations/machines/$PMP/rl/episode?seed=1" \
+  | json "sorted(d['report']['runs'])==['demand_following','nominal','rl']" \
+  | grep -qx True || fail "RL episode failed"
+
+step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
 curl -fsS -o /dev/null "$WEB/insights" || fail "web /insights not reachable"
 curl -fsS -o /dev/null "$WEB/anomalies" || fail "web /anomalies not reachable"
+curl -fsS -o /dev/null "$WEB/simulation" || fail "web /simulation not reachable"
 
 printf '\nE2E SMOKE TEST PASSED\n'
 if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

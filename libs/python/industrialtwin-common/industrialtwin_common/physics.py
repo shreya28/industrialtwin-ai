@@ -11,15 +11,19 @@ way real machine data does, instead of being independent random numbers:
 
 Every update uses exact discretisations (exponentials), so it stays stable for any time step:
 a 1 s tick at 600x time-scale is a 10-minute step.
+
+Shared by the simulator (live telemetry, historian) and the digital twin's what-if engine
+(``industrialtwin_ml.twin``), so both use one model. The what-if controls (``load_target``,
+``speed_setpoint``, ``ambient_c``) are None by default, which leaves the simulator's
+behaviour unchanged.
 """
 
 import math
 import random
 from dataclasses import dataclass, field
 
+from industrialtwin_common.fleet import MachineSpec
 from industrialtwin_common.messages import Metrics, Scenario
-
-from industrialtwin_sim.fleet import MachineSpec
 
 SQRT3 = math.sqrt(3)
 
@@ -72,6 +76,10 @@ class MachineModel:
     utilization: float = field(init=False)
     rpm: float = field(init=False)
     temperature: float = field(init=False)
+    # What-if controls (digital twin). None = the machine's own operating profile.
+    load_target: float | None = None  # utilisation target, %
+    speed_setpoint: float | None = None  # VFD speed command, fraction of rated rpm
+    ambient_c: float | None = None  # cooling-air / ambient temperature
 
     def __post_init__(self) -> None:
         self.reset()
@@ -82,7 +90,9 @@ class MachineModel:
         """Return to the machine's initial condition at steady state."""
         self.scenario = None
         self.health = self.spec.initial_health
-        self.utilization = self.spec.utilization_target
+        self.utilization = (
+            self.spec.utilization_target if self.load_target is None else self.load_target
+        )
         self.rpm = self._target_rpm()
         self.temperature = self._target_temperature(self._input_power_kw())
 
@@ -101,8 +111,14 @@ class MachineModel:
         s = self.scenario
         return s.intensity * s.progress if s is not None and s.scenario is scenario else 0.0
 
+    def target_rpm(self) -> float:
+        """Steady-state shaft speed for the current controls (no noise, no lag)."""
+        return self._target_rpm()
+
     def _target_rpm(self) -> float:
         rated = self.spec.rated_rpm
+        if self.spec.speed_control == "vfd" and self.speed_setpoint is not None:
+            return rated * self.speed_setpoint
         if self.spec.speed_control == "vfd":
             return rated * (0.55 + 0.45 * self.utilization / 100)
         return rated * (1 - 0.01 * self.utilization / 100)  # induction-motor slip
@@ -136,7 +152,8 @@ class MachineModel:
         cooling_loss = 1 + 1.5 * self._active(Scenario.OVERHEATING)
         friction = 8 * self._active(Scenario.BEARING_WEAR) + 6 * (1 - self.health)
         rise = spec.full_load_temp_rise_c * math.pow(load_ratio, 1.2) * cooling_loss
-        return spec.ambient_c + rise + friction
+        ambient = spec.ambient_c if self.ambient_c is None else self.ambient_c
+        return ambient + rise + friction
 
     def _step_utilization(self, dt: float) -> None:
         spec = self.spec
@@ -144,7 +161,7 @@ class MachineModel:
         decay = math.exp(-theta * dt)
         # Exact Ornstein-Uhlenbeck update; volatility is the long-run standard deviation.
         noise = spec.utilization_volatility * math.sqrt(1 - decay**2) * self.rng.gauss(0, 1)
-        target = spec.utilization_target
+        target = spec.utilization_target if self.load_target is None else self.load_target
         self.utilization = min(
             100.0, max(5.0, target + (self.utilization - target) * decay + noise)
         )

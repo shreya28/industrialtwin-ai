@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { MachineAnomalies } from "@/components/anomalies/machine-anomalies";
 import { MachineInsight } from "@/components/predictions/machine-insight";
+import { MachineRecommendations } from "@/components/simulation/machine-recommendations";
 import { ConnectionPill } from "@/components/telemetry/connection-pill";
 import { MetricChart } from "@/components/telemetry/metric-chart";
 import { StateBadge } from "@/components/telemetry/state-badge";
@@ -233,6 +234,19 @@ export function MachinePageView() {
           3 must agree). Trained on simulated data.
         </p>
         <MachineAnomalies machineId={id} live={assessment} />
+      </section>
+
+      <section
+        className="rounded-lg border border-border bg-card/70 p-4"
+        aria-label="Optimisation recommendations"
+      >
+        <h3 className="text-sm font-semibold">Optimisation recommendations</h3>
+        <p className="mb-3 text-[11px] text-muted-foreground">
+          Simulated on the digital twin from this machine&apos;s nameplate data. Not a
+          measurement; physical control is disabled, so applying a change is an operator
+          decision.
+        </p>
+        <MachineRecommendations machineId={id} />
       </section>
 
       <section
