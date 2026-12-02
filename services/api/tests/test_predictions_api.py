@@ -139,7 +139,8 @@ async def test_training_loader_reads_the_api_schema(
 ) -> None:
     """The ML loader's SQL runs against the real schema (regression: untyped NULL parameter)."""
     await register_test_fleet()
-    await _ingest_minutes(fresh_runtime, 5)
+    # Ending a minute ago: the loader returns complete minutes only, never the current one.
+    await _ingest_minutes(fresh_runtime, 5, end_ago_min=1)
     url = os.environ["DATABASE_URL"].replace("+asyncpg", "+psycopg")
     engine = create_engine(url)
     try:
@@ -152,31 +153,3 @@ async def test_training_loader_reads_the_api_schema(
         assert load_histories(engine, "NOPE") == []
     finally:
         engine.dispose()
-
-
-async def test_history_is_averaged_per_minute_in_sql_like_training(
-    db_client: AsyncClient, fresh_runtime: TelemetryRuntime
-) -> None:
-    """The service reads minute means from SQL; they must equal what training computes."""
-    import pandas as pd
-    from industrialtwin_ml.config import METRICS
-    from industrialtwin_ml.data import to_minutely
-
-    await register_test_fleet()
-    rng = np.random.default_rng(1)
-    end = datetime.now(UTC).replace(second=0, microsecond=0)
-    raw = []
-    for s in range(180, 0, -1):  # three minutes at 1 Hz
-        at = end - timedelta(seconds=s)
-        values: dict[str, Any] = {k: v * (1 + rng.normal(0, 0.02)) for k, v in NORMAL.items()}
-        raw.append({"time": at, **values})
-        await fresh_runtime.ingest.handle_message(topic("PMP-1"), message(at=at, **values))
-    await fresh_runtime.ingest.drain()
-    machine = next(m for m in fresh_runtime.registry.all() if m.machine_id == "PMP-1")
-
-    got = (await fresh_runtime.predictions._recent(machine.asset_id, end, timedelta(minutes=10)))[
-        list(METRICS)
-    ]
-    expected = to_minutely(pd.DataFrame(raw).set_index("time"))[list(METRICS)]
-    expected.index = pd.to_datetime(expected.index, utc=True)
-    pd.testing.assert_frame_equal(got, expected, check_freq=False, check_names=False, rtol=1e-5)

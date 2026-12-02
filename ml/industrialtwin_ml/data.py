@@ -7,6 +7,7 @@ import pandas as pd
 from sqlalchemy import Engine, text
 
 from industrialtwin_ml.config import LIFE_GAP_MIN, METRICS, RESAMPLE
+from industrialtwin_ml.minutes import MINUTE_COLUMNS
 
 # Metric -> sensor type carrying its operating limits (mirrors the API's mapping).
 SENSOR_TYPE_BY_METRIC = {
@@ -29,7 +30,9 @@ class MachineHistory:
     machine_id: str
     machine_type: str
     limits: Limits
-    readings: pd.DataFrame = field(repr=False)  # raw rows, DatetimeIndex (UTC)
+    # One row per complete minute (``MINUTE_COLUMNS``) from the database, or raw rows for
+    # synthetic data: both are turned into model inputs by ``to_minutely``.
+    readings: pd.DataFrame = field(repr=False)
 
 
 _MACHINES_SQL = text(
@@ -48,15 +51,14 @@ _LIMITS_SQL = text(
     ORDER BY tag
     """
 )
-_READINGS_SQL = text(
-    f"""
-    SELECT time, {", ".join(METRICS)}, sim_health, sim_scenario
-    FROM machine_readings
-    WHERE asset_id = CAST(:asset_id AS uuid)
-      AND (CAST(:since AS timestamptz) IS NULL OR time >= :since)
-      AND (CAST(:until AS timestamptz) IS NULL OR time < :until)
-    ORDER BY time
-    """  # noqa: S608 - only constant column names are interpolated
+# Training reads minutes through the same database function as live inference
+# (``minute_aggregates``, API migration 0005), so both see one schema and one alignment.
+_MINUTES_SQL = text(
+    """
+    SELECT * FROM minute_aggregates(
+        CAST(:asset_id AS uuid), CAST(:since AS timestamptz), CAST(:until AS timestamptz)
+    )
+    """
 )
 
 
@@ -80,15 +82,20 @@ def load_readings(
     since: datetime | None = None,
     until: datetime | None = None,
 ) -> pd.DataFrame:
+    """Complete one-minute aggregates of a machine (index ``minute``, ``MINUTE_COLUMNS``)."""
     with engine.connect() as conn:
         frame = pd.read_sql(
-            _READINGS_SQL,
+            _MINUTES_SQL,
             conn,
             params={"asset_id": asset_id, "since": since, "until": until},
-            parse_dates=["time"],
+            parse_dates=["minute"],
         )
-    frame["time"] = pd.to_datetime(frame["time"], utc=True)
-    return frame.set_index("time")
+    frame["minute"] = pd.to_datetime(frame["minute"], utc=True)
+    frame = frame.set_index("minute")
+    missing = [c for c in MINUTE_COLUMNS if c not in frame]
+    if missing:
+        raise RuntimeError(f"minute_aggregates() lacks columns {missing}: apply migration 0005")
+    return frame[MINUTE_COLUMNS]
 
 
 def load_histories(
@@ -129,8 +136,10 @@ def scenario_per_minute(readings: pd.DataFrame) -> pd.Series:
 
 
 def to_minutely(readings: pd.DataFrame) -> pd.DataFrame:
-    """Mean of each metric per minute (missing minutes stay NaN); ground truth kept as last."""
-    metrics = readings[list(METRICS)].resample(RESAMPLE).mean()
+    """One value per metric per minute on a regular grid (missing minutes stay NaN): the
+    **last reading of each minute**, the model input defined in ``minutes.py``. Identity for
+    data that is already one row per minute (minute aggregates, historian history)."""
+    metrics = readings[list(METRICS)].resample(RESAMPLE).last()
     if "sim_health" in readings:
         metrics["sim_health"] = readings["sim_health"].resample(RESAMPLE).last()
     return metrics

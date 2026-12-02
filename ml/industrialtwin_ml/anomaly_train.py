@@ -16,6 +16,7 @@ from industrialtwin_ml.anomaly import (
     DETECTORS,
     LEVEL_WINDOW_MIN,
     SENSORS,
+    InsufficientNormalDataError,
     NormalBehaviourModel,
 )
 from industrialtwin_ml.config import METRICS
@@ -36,6 +37,8 @@ PHYSICAL_FAULTS = ("overheating", "pressure_drop", "power_surge", "degradation",
 GRADUAL_FAULTS = ("degradation", "bearing_wear")
 GRADUAL_VISIBLE_HEALTH = 0.85  # gradual faults count as positives once health is below this
 WEAR_PATTERN = "wear"  # label of stable, below-normal health in the fault library
+MIN_TRAIN_NORMAL = 200  # normal minutes needed to fit a machine type's normal-behaviour model
+MIN_VALIDATION_NORMAL = 60  # ...and to set its thresholds
 STRIDE = 2  # minutes between evaluated rows for guard/drift (rows are autocorrelated)
 
 
@@ -191,14 +194,24 @@ def build_anomaly_layer(
         tr = [d for d in parts["train"] if d.machine_type == mtype]
         va = [d for d in parts["validation"] if d.machine_type == mtype]
         te = [d for d in parts["test"] if d.machine_type == mtype]
-        if sum(int(d.normal.sum()) for d in tr) < 200 or not va:
+        # Validation sets the alert thresholds, so it needs normal minutes too: a validation
+        # life can exist yet hold none (e.g. a degrading fragment split off by a data gap).
+        if (
+            sum(int(d.normal.sum()) for d in tr) < MIN_TRAIN_NORMAL
+            or sum(int(d.normal.sum()) for d in va) < MIN_VALIDATION_NORMAL
+        ):
             logger.warning("anomaly: skipping %s (too little normal data)", mtype)
             skipped.append(mtype)
             continue
         logger.info("anomaly: fitting normal behaviour for %s", mtype)
-        model = NormalBehaviourModel(mtype, seed=seed).fit(
-            [(d.normalized, d.normal) for d in tr], [(d.normalized, d.normal) for d in va]
-        )
+        try:
+            model = NormalBehaviourModel(mtype, seed=seed).fit(
+                [(d.normalized, d.normal) for d in tr], [(d.normalized, d.normal) for d in va]
+            )
+        except InsufficientNormalDataError as exc:
+            logger.warning("anomaly: skipping %s (%s)", mtype, exc)
+            skipped.append(mtype)
+            continue
         models[mtype] = model
 
         # Known fault patterns: detected fault minutes of the training lives.

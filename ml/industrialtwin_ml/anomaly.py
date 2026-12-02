@@ -98,6 +98,10 @@ class Assessment:
     residuals: dict[str, float] = field(default_factory=dict)  # sensor -> standardised
 
 
+class InsufficientNormalDataError(ValueError):
+    """Too little scorable normal data to fit a machine type's model or its thresholds."""
+
+
 @dataclass
 class NormalBehaviourModel:
     """Model of one machine type's normal behaviour; fitted on normal minutes only."""
@@ -178,6 +182,10 @@ class NormalBehaviourModel:
         V = pd.concat([self._raw(f)[m] for f, m in validation]).dropna(how="all")
         V = V[V[[f"{s}:residual" for s in SENSORS]].notna().any(axis=1)]
         self.n_validation = len(V)
+        if V.empty:
+            raise InsufficientNormalDataError(
+                f"{self.machine_type}: no scorable normal validation minutes"
+            )
         scores = self.detector_scores(V)
         self.thresholds = {
             d: (

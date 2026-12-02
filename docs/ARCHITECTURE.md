@@ -215,7 +215,8 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `sensor_readings` | hypertable | **Built** (M1) | narrow per-channel store for arbitrary hardware channels |
 | `machine_readings` | hypertable | **Built** (M2) | one row per machine per frame; 1-day chunks, compression after 7 days (segment by `asset_id`); `id` = publisher message id; `state` at ingest; `sim_scenario`/`sim_health` ground truth |
 | `machine_states` | relational | **Built** (M2) | upserted per batch; `reasons` JSONB |
-| `readings_1m` | continuous aggregate | Planned | bucketed queries use `date_bin` for now |
+| `minute_aggregates(asset, since, until)` | SQL function | **Built** (0005) | one row per complete UTC minute: last reading (model input), mean/min/max/std/rate of change per metric, `n_readings`; read by training and live inference alike |
+| `readings_1m` | continuous aggregate | Planned | `minute_aggregates` computes on read; materialise only if volumes require it |
 | retention policy | — | Planned | decide once data volumes are known |
 | `machine_predictions` | relational | **Built** (M4) | one row per machine per prediction run: degradation, failure-risk score + level, RUL, confidence, forecasts (JSONB), `model_version`; cascades with the asset |
 | `machine_anomalies` | relational | **Built** (M5) | one row per anomaly episode: peak severity, status, category, alert, SHAP contributions, residuals, reasons, guard/novelty snapshot |
@@ -358,6 +359,31 @@ MODEL_DIR/<version>/ + LATEST (served) + registry.json (versions, gates, history
 - **Promotion.** Candidates never change `LATEST`; promotion re-checks the stored gates.
   The API's `models` volume is writable for this reason. There is no authentication yet
   (M6), so these endpoints are for a local or trusted network only.
+
+### 10.1 Sensor-frequency alignment (between milestones 5 and 6)
+
+Raw readings stay in `machine_readings` as they arrive (about 1 Hz live, one per minute from
+the historian). Everything model-facing reads **one** minute definition, the SQL function
+`minute_aggregates` (migration 0005), with a pandas twin for data outside the database.
+
+```
+machine_readings (raw, kept) ──► minute_aggregates(asset, since, until)   complete UTC minutes only
+                                   │
+                                   ├─ <metric> = last reading of the minute ─► models (training and live)
+                                   └─ <metric>__min/__max/__mean/__std/__roc, n_readings
+                                         └─► high-frequency path (highfreq.py): within-minute range
+                                             vs the machine's own robust baseline; raises severity,
+                                             category "rapid_transient"; never changes predictions
+```
+
+- **Why the last reading.** It is one sample whatever the sampling rate, so a minute means
+  the same thing in historian training data and in live data. A mean over ~59 readings is
+  far quieter than one reading, which was the training/serving gap found in M5.
+- **Alignment.** Minutes are `[t, t+60 s)` in UTC; the in-progress minute is never read and
+  `since` is floored to its minute, so no partial minute is ever scored.
+- **Compatibility.** Bundles record `config.input.aggregation_schema`; the predictor refuses
+  a bundle built for a different schema. Older bundles have no key and are accepted, based
+  on the evaluation in [ml/README.md](../ml/README.md#compatibility-of-the-existing-models).
 
 ## 11. Security
 

@@ -514,3 +514,118 @@ industrialtwin-models --models artifacts rollback --reason "..."
 ```
 
 In Docker, prefix these with `docker compose --profile ml run --rm trainer`.
+
+---
+
+# Sensor-frequency alignment (between milestones 5 and 6)
+
+The M5 drift monitor found a mismatch between training and serving data. Training history
+holds **one reading per minute** (the historian). Live machines send about **59 per
+minute**, and inference used each minute's **mean**, which is about 9× less noisy than a
+single reading.
+
+## Two processing paths
+
+```
+raw readings (machine_readings, every message kept, ~1 Hz live / 1 per min historian)
+        │
+        ▼  minute_aggregates(asset, since, until)   ← one definition, used by training AND inference
+one row per complete UTC minute [t, t+60 s)
+        │
+        ├─► model path: <metric> = last reading of the minute
+        │       → M4 forecasts / degradation / risk / RUL, M5 detectors, drift checks
+        │
+        └─► high-frequency path: <metric>__min / __max (also __mean, __std, __roc)
+                → rapid transients inside a minute, vs the machine's own baseline (highfreq.py)
+```
+
+**Model path.**
+
+- **Input.** One value per metric per minute: the minute's last reading. That is a single
+  sample whether the minute held 1 reading or 59, so live inputs have the same statistics as
+  the training history.
+- **Why not the mean.** A mean of 59 readings is much quieter than one reading. Feeding means
+  to models trained on single readings was the skew.
+
+**High-frequency path.**
+
+- **Statistics.** Every raw reading still counts: each minute keeps its min, max, mean,
+  sample std and within-minute rate of change.
+- **Detection.** A sensor's within-minute range (limit scale) is compared with median +
+  6 × robust SD of the same machine's earlier minutes in the window. The minutes being
+  judged are never part of their own baseline.
+- **Effect.** A 15-second pressure dip leaves the minute value untouched and moves the mean
+  by under 12 %, but the minimum keeps it, so it is flagged (tested).
+- **Activation.** The path needs minutes with ≥ 10 raw readings and an hour of them, so it is
+  inactive on historian data and needs no training.
+- **Assessment.** It raises the anomaly severity, adds a reason, and, when the minute-level
+  models saw nothing, names the anomaly *rapid transient* and marks it *uncertain*. It never
+  changes a prediction (tested).
+
+## Alignment and schema
+
+- **One definition, two implementations.** The PostgreSQL function `minute_aggregates`
+  (migration 0005) is used by the training loader and by live inference. Its pandas twin
+  `minutes.aggregate_minutes` handles data that is not in the database, and a database
+  test checks that the two agree on irregular, gappy data.
+- **Buckets.** A minute is [t, t + 60 s) in UTC. Input in any time zone is converted, and no
+  reading is counted twice.
+- **Complete minutes only.** The minute in progress is excluded: it would be aggregated
+  from fewer readings than its training counterparts. `since` is floored to its minute.
+- **No look-ahead.** Changing readings after a minute boundary changes no aggregate or
+  feature before it (tested).
+- **Schema checks.** New bundles record their input definition (`config.input`:
+  aggregation schema 1) and inference refuses a different one. M4/M5 bundles predate the
+  key; they were trained on one reading per minute, i.e. the same definition, which the
+  compatibility evaluation below confirms on live data.
+- **Within-minute statistics.** These are computed for every minute, but they carry
+  information only when the history is sub-minute. Historian history at one reading per
+  minute gives mean = min = max and no std. A model that should use them needs sub-minute
+  training history: `python -m industrialtwin_sim.historian --step-s 1`. The existing models
+  do not use them.
+
+## Compatibility of the existing models
+
+<!-- COMPAT:BEGIN -->
+Evaluated on 2026-12-01 against the local development database (synthetic data from this
+project's simulator; ~5 hours of live 1 Hz data per machine). No production model was
+retrained or modified.
+
+**Training inputs are unchanged.** In all 845,196 one-reading historian minutes, the last
+reading equals the minute mean, so existing bundles were trained on exactly the new
+definition. Only the *live* input changes: from the minute mean to the last reading.
+
+**Healthy live minutes, old vs new input** (no injected scenario; counts weighted by minutes):
+
+| Model | Measure | Training history | Live, old (mean) | Live, new (last) |
+|---|---|---|---|---|
+| Deployed M4 bundle `20261129T124142Z` | features outside training range | 1.6 % | 5.9 % | 2.0 % |
+| | failure risk "elevated" or higher | 12.6 % | 8.2 % | 6.8 % |
+| | mean degradation | 0.084 | 0.127 | 0.131 |
+| M5 anomaly layer (scratch bundle `20261201T055246Z`, trained only for this check) | warning-or-worse, health ≥ 0.9 (1,640 live minutes) | 1.6 % | 13.4 % | 2.8 % |
+| | warning-or-worse, any health (3,182 live minutes) | 2.3 % | 37.2 % | 21.0 % |
+
+**Decision: no retraining needed.** Existing bundles stay compatible (they carry no
+`aggregation_schema` key and are accepted), and the new input brings live data closer to
+training on every aggregate measure above.
+
+Caveats, measured but not resolved:
+- The "any health" rate stays high because CMP-302, PMP-102 and GBX-502 run worn (health
+  < 0.9) in the live period. They flag under both inputs, which is consistent with wear but
+  not separately validated.
+- Per machine the change is not uniformly better: PMP-101 goes 4.5 % → 9.7 % and FAN-402
+  0.6 % → 5.6 % (all health), while GBX-501 goes 59 % → 0.9 %.
+- CMP-301's standardised residual spread is ~4x training under both inputs, so that gap is
+  not caused by aggregation. Cause not established.
+- The high-frequency path could not be checked on a recorded fault: the only sub-minute live
+  fault (PMP-101 `pressure_drop`, 6 s) happened before 60 baseline minutes existed. It ran
+  on 20 live machine-cycles without raising a flag; detection is covered by the synthetic
+  tests.
+
+- Read-only replay of the API's inference path on the 11-29 live data: FAN-402 was
+  assessed `unseen_pattern` (warning) at 14:09 with no injected fault — a false alarm.
+
+Reproduce: train a candidate into a scratch directory (`industrialtwin-train --out <dir>`)
+and score healthy minutes from `minute_aggregates` with `last` vs `__mean` as the model input.
+<!-- COMPAT:END -->
+

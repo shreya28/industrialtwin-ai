@@ -43,6 +43,11 @@ class AnomalyAssessmentOut(BaseModel):
     guard: dict[str, Any] | None
     novelty: dict[str, Any] | None
     data_completeness: float
+    fast_path: dict[str, Any] | None = Field(
+        default=None,
+        description="High-frequency path: within-minute ranges vs the machine's own baseline "
+        "(inactive without high-frequency data)",
+    )
 
 
 class AnomalyEpisodeOut(BaseModel):
