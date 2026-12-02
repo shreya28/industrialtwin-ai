@@ -7,11 +7,17 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 5 — anomaly detection and adaptive model learning.** Multivariate
+> **Current stage: Milestone 6 — digital-twin simulation and optimisation.** The Simulation
+> Lab runs what-if scenarios on a machine's twin, compares them with the current operating
+> point, searches for operating points that balance energy, machine health, efficiency and
+> downtime risk, explains its recommendations, and compares a reinforcement-learning
+> controller with conventional baselines. **Everything in the lab is simulated;** physical
+> machine control is disabled and nothing is sent to any machine.
+> Builds on **Milestone 5 — anomaly detection and adaptive model learning.** Multivariate
 > detectors compare every machine with its normal behaviour at the current load, classify
 > what they see as known, unseen or uncertain, explain it with SHAP sensor contributions,
 > monitor data and error drift, and manage model versions with gated promotion and rollback.
-> Builds on **Milestone 4 — AI-powered predictive maintenance.** Ten simulated machines
+> And on **Milestone 4 — AI-powered predictive maintenance.** Ten simulated machines
 > publish correlated sensor data over MQTT. The API validates and stores every reading,
 > evaluates machine states and streams them over WebSockets. A 3D factory floor mirrors every
 > machine live. Models trained on the stored history (Random Forest, XGBoost and Gradient
@@ -19,7 +25,7 @@ software-first: simulated machines today, real IoT hardware later over the same 
 > risk and its remaining life, and forecast the next hour of temperature and vibration.
 > **All training and evaluation data is synthetic** (simulated run-to-failure histories). The
 > results show the pipeline works; they are not validated on real equipment. See
-> [ml/README.md](ml/README.md). Anomaly detection is next. Nothing below is described as
+> [ml/README.md](ml/README.md). Nothing below is described as
 > working unless it has been tested — see [docs/MILESTONES.md](docs/MILESTONES.md).
 
 ## Tech stack
@@ -31,7 +37,7 @@ software-first: simulated machines today, real IoT hardware later over the same 
 | API | Python 3.13 · FastAPI · SQLAlchemy 2 (async) · Pydantic v2 · Alembic · WebSockets |
 | Data | PostgreSQL 17 + TimescaleDB · Redis |
 | IoT | MQTT 3.1.1 · Eclipse Mosquitto · aiomqtt · Python machine simulator |
-| ML | PyTorch · scikit-learn · XGBoost · SHAP *(planned — milestones 4–5)* |
+| ML | scikit-learn · XGBoost · SHAP · Gymnasium + Stable-Baselines3 PPO (PyTorch, offline RL training only) |
 | DevOps | Docker Compose · GitHub Actions (unit, integration and full-stack e2e) |
 
 ## How it works
@@ -275,6 +281,33 @@ docker compose --profile ml run --rm trainer industrialtwin-models --models /mod
 Methods, results, the investigation of the M4 fast fault, and limitations are in
 [ml/README.md](ml/README.md#milestone-5--anomaly-detection-drift-and-adaptive-learning).
 
+## Simulation Lab (milestone 6)
+
+The **Simulation Lab** (`/simulation`) has four tabs for the selected machine:
+
+- **What-if:** change load, VFD speed (VFD machines only) and ambient temperature, optionally
+  add an abnormal condition (degradation, bearing wear, overheating, pressure drop, power
+  surge), and compare temperature, vibration, pressure, RPM and power with the current point,
+  plus the failure-risk model's view of both.
+- **Optimisation:** weight energy, machine health, operational efficiency and downtime risk;
+  the twin simulates every allowed operating point, keeps those that meet the demand inside
+  every warning limit, and recommends the best trade-off (or says to keep the current point).
+- **RL control:** a PPO agent trained on the twin against two conventional controllers, on
+  the same held-out simulated shifts, all behind the same safety shield.
+- **Saved runs:** saved what-if and optimisation runs, side by side.
+
+Machine pages show the recommendations for the current point; the 3D twin's machine panel
+links into the lab. Train the RL agents (2–5 minutes per machine in Docker on a laptop CPU):
+
+```bash
+docker compose --profile ml run --rm rl-trainer
+```
+
+The twin is the same physics model that generates this project's synthetic telemetry, so
+results describe that model, not a real machine. Methods and measured results, including
+where the RL agent does worse than a simple controller, are in
+[ml/README.md](ml/README.md#milestone-6--digital-twin-simulation-and-optimisation).
+
 ## Quality checks
 
 ```bash
@@ -296,13 +329,14 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 3 | Interactive 3D digital twin synchronised with live machine data | ✅ Done |
 | 4 | Predictive maintenance: forecasts, degradation, failure risk, RUL (RF/XGBoost/GB vs baselines) | ✅ Done (synthetic data) |
 | 5 | Anomaly detection (Isolation Forest, Mahalanobis, autoencoder), known/unseen/uncertain, SHAP, drift (PSI, KS, ADWIN), champion/challenger with gated promotion and rollback | ✅ Done (synthetic data) |
-| 6 | Auth (JWT/RBAC) and mobile push alerts | Planned |
-| 7 | Real IoT hardware over the same MQTT contract | Planned |
+| 6 | Digital-twin simulation and optimisation: what-if, Simulation Lab, multi-objective optimisation, explained recommendations, RL control vs conventional baselines | ✅ Done (simulation only) |
+| 7 | Auth (JWT/RBAC) and mobile push alerts | Planned |
+| 8 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
 - No credentials are committed; all configuration is via environment variables.
-- **No authentication yet (milestone 6).** The REST write endpoints, the simulator controls and
+- **No authentication yet (milestone 7).** The REST write endpoints, the simulator controls and
   the WebSocket stream are open to anyone who can reach the API, and Mosquitto accepts
   anonymous clients. This is a local development setup — do not expose it publicly.
 - Telemetry from unregistered machines is rejected, never auto-registered.

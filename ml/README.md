@@ -629,3 +629,142 @@ Reproduce: train a candidate into a scratch directory (`industrialtwin-train --o
 and score healthy minutes from `minute_aggregates` with `last` vs `__mean` as the model input.
 <!-- COMPAT:END -->
 
+
+# Milestone 6 — digital-twin simulation and optimisation
+
+> **Read this first.** The twin is the simulator's own physics model
+> (`industrialtwin_common.physics.MachineModel`) with each machine's nameplate data. It is the
+> same model that generates this project's synthetic telemetry, so every result here says
+> what that model predicts. None of it has been compared with a real machine, and no result
+> is a field improvement. Physical machine control is disabled: nothing in `twin/` or the
+> API's simulation routes sends anything to the simulator or to MQTT.
+
+## What-if simulation (`twin/whatif.py`, `twin/lab.py`)
+
+An operating point is a load target (20–100 %), a VFD speed setpoint (55–100 % of rated,
+VFD machines only) and an optional ambient temperature. `simulate()` runs the twin minute by
+minute from a steady state. A what-if runs the current and the modified point from the same
+start with the same random seed (common random numbers), so the difference between the two
+runs comes from the parameters, not from noise. An abnormal condition (degradation, bearing
+wear, overheating, pressure drop, power surge) can be applied to the modified run or both.
+The failure-risk and anomaly models from milestones 4–5 can score both runs ("model outlook").
+
+## Objectives and constraints (`twin/outcomes.py`, `twin/optimize.py`)
+
+All four objectives are minimised:
+
+| Objective | Measure |
+|---|---|
+| Energy | mean electrical power (kW) |
+| Machine health | health-stress index: temperature (Montsinger 10 °C rule) and vibration², 1.0 = rated load. It ranks operating points; it is not a life prediction. |
+| Operational efficiency | energy per unit of output |
+| Downtime risk | alarm-limit proximity (0 = comfortable, 1 = at an alarm limit) by default; optionally the failure-risk model (below) |
+
+Constraints: deliver the demanded output (checked against the analytic steady-state output)
+and stay inside every warning limit for the whole simulated run.
+
+The optimiser simulates a grid of allowed points, keeps the feasible ones, takes the Pareto
+front, scores it with the user's weights, runs the failure-risk model on the leading points
+and the current point, and recommends the best one only if it differs from the current point
+and improves the weighted score by at least 1 %. Otherwise it recommends keeping the
+current point. The decision variables follow the drive: centrifugal machines on a VFD vary
+speed only (affinity laws), fixed-speed machines vary load, other VFD machines vary both.
+
+**The failure-risk model is not trusted outside its training range.** The model was trained
+on the simulator's normal operation, where speed follows the drive curve. Off-curve speed
+and load combinations are new to it. In live testing on CMP-302 it scored the current point
+1.00 and a low-speed, high-load point 0.04, and the first version of the optimiser reported
+that as "downtime risk 94.6 % lower". That number came from extrapolation, not evidence. Now,
+if more than 5 % of any finalist's model inputs are outside the 1–99 % training range, all
+finalists are scored by alarm proximity instead, and the recommendation says why.
+
+**Why the model is opt-in.** Measured on the dev stack (10 machines, the twin run at each
+machine's current point): the model's inputs were in range for most machines, but its scores
+disagreed with its own live scores for the same machine (CMP-301 0.98 on the twin vs 0.09
+live; PMP-102 0.14 vs 0.98), and the live score itself moved between readings (CMP-302 0.69
+then 1.00 within an hour). A term that noisy would decide the ranking on its own, so
+recommendations and the optimiser use alarm proximity unless the user ticks "score downtime
+risk with the failure-risk model" in the lab (API: `use_model: true`).
+
+## Recommendations (`twin/recommend.py`)
+
+Each recommendation lists concrete actions (for example "Increase load from 40 % to 60 %",
+"Set the VFD speed to 55 % of rated"), the reasons with every simulated change in each
+objective (including objectives that get worse), the expected values before and after, and
+where the downtime risk came from. Every recommendation carries `simulated: true`.
+
+## Reinforcement-learning control (`twin/control.py`, `twin/rl.py`)
+
+- **Task:** an 8-hour shift with a random demand profile (segments of 30–120 min), one
+  decision every 5 minutes (96 steps). Observation: demand, last output, current controls, the
+  last interval's peak temperature and vibration (normalised to their limits), power, health
+  and unmet demand.
+- **Reward:** −(energy / rated input + 0.3 · stress + 10 · unmet demand + 2 · warning minutes / 5).
+- **Safety shield**, applied to every controller (agent and baselines): clamp to the twin's
+  ranges, at most 10 points of change per interval, and no increase once the last interval's
+  temperature or vibration came within a quarter of the warning-to-alarm span of its warning
+  limit. Interventions are counted and reported.
+- **Baselines:** *nominal* (fixed utilisation target on the speed curve) and
+  *demand-following* (2 % headroom over demand plus proportional feedback on the last
+  shortfall, solved on the speed curve). Demand-following is a reasonable conventional
+  controller, not a straw man.
+- **Agent:** PPO (Stable-Baselines3, tanh 64×64 MLP, 150,000 steps, CPU). The trained actor
+  is exported to `policy.npz` and run with numpy in the API, so the API needs no PyTorch.
+- **Evaluation:** paired. Every controller sees the same 20 held-out demand profiles and
+  noise (seeds 10000–10019); differences are reported with 95 % intervals (normal
+  approximation).
+
+## RL results (simulated, 20 held-out shifts per machine)
+
+| Machine | Levers | Train s | Energy kWh (RL / DF / nominal) | Demand served % (RL / DF / nominal) | Stress (RL / DF / nominal) | Warning min (RL / DF / nominal) |
+|---|---|---|---|---|---|---|
+| CMP-302 | load, speed | 275.6 | 196.6 / 200.3 / 182.2 | 97.0 / 95.0 / 82.1 | 0.308 / 0.646 / 0.527 | 1.4 / 40.1 / 0.0 |
+| MTR-202 | load, speed | 306.4 | 372.3 / 367.0 / 428.3 | 99.3 / 97.1 / 95.6 | 0.195 / 0.367 / 0.448 | 0.0 / 1.0 / 0.0 |
+| PMP-101 | speed | 170.9 | 60.7 / 58.1 / 88.2 | 98.1 / 99.9 / 99.9 | 0.297 / 0.287 / 0.495 | 0.0 / 0.0 / 0.0 |
+| GBX-501 | load | 133.9 | 115.1 / 102.0 / 126.1 | 99.7 / 96.9 / 99.1 | 0.768 / 0.717 / 0.815 | 0.0 / 0.0 / 0.0 |
+
+| Machine | Energy kWh: RL − DF (95 % CI) | Demand served %: RL − DF (95 % CI) | Stress: RL − DF (95 % CI) | Warning min: RL − DF (95 % CI) |
+|---|---|---|---|---|
+| CMP-302 | −3.7 [−6.4, −1.0] | +2.0 [1.4, 2.6] | −0.338 [−0.353, −0.323] | −38.8 [−51.4, −26.1] |
+| MTR-202 | +5.3 [2.3, 8.4] | +2.2 [1.9, 2.5] | −0.172 [−0.177, −0.166] | −1.0 [−3.0, 1.0] |
+| PMP-101 | +2.5 [1.2, 3.8] | −1.8 [−2.1, −1.6] | +0.010 [0.001, 0.019] | +0.0 [0.0, 0.0] |
+| GBX-501 | +13.1 [12.7, 13.5] | +2.8 [2.6, 3.0] | +0.051 [0.050, 0.052] | +0.0 [0.0, 0.0] |
+
+Per shift, mean over 20 held-out shifts; DF = demand-following. 150,000 PPO steps per machine,
+one training seed; training times are wall-clock in Docker on a laptop CPU with the dev stack running.
+
+What the numbers say:
+- **CMP-302 (load and speed):** RL used less energy than demand-following (−3.7 kWh per shift),
+  met more demand (+2.0 points) and spent 38.8 fewer minutes beyond a warning limit. Nominal
+  used less energy still, but met only 82 % of demand.
+- **MTR-202 (load and speed):** RL met more demand (+2.2 points) with lower stress, but used
+  more energy than demand-following (+5.3 kWh).
+- **PMP-101 (VFD speed only):** RL is worse than demand-following on energy (+2.5 kWh) and on
+  demand served (−1.8 points). A plausible reason, not tested: for an affinity-law pump,
+  following demand on the speed curve is already close to optimal.
+- **GBX-501 (load only):** RL met more demand (+2.8 points) but used 13 % more energy and ran
+  with slightly higher stress.
+
+So the agent is not better than a well-designed conventional controller in general: it wins
+clearly on one machine, trades energy for served demand on two, and loses on one.
+
+## M6 limitations
+
+- The twin is the data generator. A policy or operating point that looks good here has been
+  tested only against the model that produced the training data.
+- The health-stress index is a relative ranking, not a calibrated life model.
+- The RL task assumes the demand is observed each interval and the controls act exactly.
+  Real drives have dead time, ramp limits and process constraints that are not modelled.
+- 20 evaluation shifts per machine. Differences whose 95 % interval includes 0 are not
+  distinguishable from noise.
+- One training seed per machine; results across seeds were not measured.
+
+## Running it
+
+```bash
+# from ml/, with the rl extra (CPU PyTorch)
+pip install -e '.[rl]' --extra-index-url https://download.pytorch.org/whl/cpu
+industrialtwin-rl --fleet ../services/simulator/fleet.json --out ../models/rl --machines CMP-302
+# or in Docker (writes to the shared models volume the API reads)
+docker compose --profile ml run --rm rl-trainer
+```

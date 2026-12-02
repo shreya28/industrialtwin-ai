@@ -358,7 +358,7 @@ MODEL_DIR/<version>/ + LATEST (served) + registry.json (versions, gates, history
   without assessments, or when the process restarts.
 - **Promotion.** Candidates never change `LATEST`; promotion re-checks the stored gates.
   The API's `models` volume is writable for this reason. There is no authentication yet
-  (M6), so these endpoints are for a local or trusted network only.
+  (M7), so these endpoints are for a local or trusted network only.
 
 ### 10.1 Sensor-frequency alignment (between milestones 5 and 6)
 
@@ -385,16 +385,78 @@ machine_readings (raw, kept) ──► minute_aggregates(asset, since, until)   
   a bundle built for a different schema. Older bundles have no key and are accepted, based
   on the evaluation in [ml/README.md](../ml/README.md#compatibility-of-the-existing-models).
 
-## 11. Security
+## 11. Digital-twin simulation and optimisation (milestone 6)
+
+**The twin model.** The simulator's physics (`MachineModel`) moved, unchanged, to
+`industrialtwin_common.physics` so the simulator and the ML package share one model (checked
+identical to the pre-move output with a one-off comparison against `main`; the simulator's
+physics tests run unchanged). Three optional controls were added,
+all `None` by default: `load_target`, `speed_setpoint` (VFD machines; no overspeed) and
+`ambient_c`. The twin is that model with the machine's nameplate data from `fleet.json`
+(mounted into the API as `FLEET_FILE`; without it the lab endpoints return 503).
+
+**Honesty about what the twin is.** It is the same model that generates this project's
+synthetic telemetry, so a what-if result says what that model predicts, not how a real
+machine would respond. Every API response carries `simulated: true` and
+`physical_control: "disabled"`; no simulation endpoint publishes MQTT or calls the simulator
+gateway (a test makes the gateway fail if called).
+
+```
+ml/industrialtwin_ml/twin/
+  whatif.py    operating points, validation, simulate() (minute rows, common random numbers)
+  outcomes.py  energy, limits, health-stress index, failure-risk model outlook, deltas
+  lab.py       what-if comparison of two points (series + summaries + deltas) for serving
+  optimize.py  grid -> feasible -> Pareto front -> failure-risk model on finalists -> choice
+  recommend.py actionable, explained recommendations (keep / change / constraint)
+  control.py   RL task, safety shield, baselines, numpy policy, paired evaluation (numpy only)
+  rl.py        Gymnasium env, SB3 PPO training, export to numpy (optional `rl` extra)
+```
+
+- **What-if:** both runs start from the same steady state and share the random seed, so
+  their difference comes from the parameters. Optional abnormal condition (degradation,
+  bearing wear, overheating, pressure drop, power surge) on the modified run or both.
+- **Objectives** (minimised): mean power; health-stress index (1.0 = rated load; Montsinger
+  10 °C rule and vibration²; ranks points, not a life prediction); energy per unit of output;
+  downtime risk (alarm-limit proximity by default; the failure-risk model on sustained
+  operation at the point is opt-in, because its scores on twin runs were volatile and
+  disagreed with its live scores). When opted in, the model scores all finalists or none: if more than 5 % of any finalist's
+  model inputs fall outside the model's training range, the optimiser uses alarm proximity
+  for all of them and says so, because the model is extrapolating there (seen live: it gave
+  1.00 to a normal point and 0.04 to an untrained speed/load combination). **Constraints:** meet the demand (checked against the analytic steady-state
+  output) and stay inside every warning limit.
+- **Decision variables follow the drive:** centrifugal machines on a VFD vary speed only
+  (affinity law: flow ∝ speed, power ∝ speed³); fixed-speed machines vary load; other VFD
+  machines vary load and speed. A change is recommended only if it differs from the current
+  point and improves the weighted objective by ≥ 1 %, otherwise "keep".
+- **RL:** an 8-hour shift with a random demand profile, one decision every 5 minutes. Reward
+  = −(energy + 0.3·stress + 10·unmet demand + 2·warning time). Every controller (agent and
+  baselines) acts through the same safety shield: clamp to the twin's ranges, rate limit
+  (10 points per interval) and no increase once temperature or vibration is near its warning
+  limit. PPO (SB3, tanh 64×64 MLP) trains offline (`rl-trainer`, profile `ml`); the actor is
+  exported to `policy.npz` and run with numpy in the API, which therefore needs no PyTorch.
+  Evaluation is paired: the same held-out demand profiles and noise for every controller,
+  with 95 % intervals on the differences.
+- **Storage:** migration 0006 `simulation_runs` (asset, kind what_if|optimization, name,
+  parameters, result JSONB, failure-risk model version). Deleting a run deletes only the
+  saved simulation.
+- **API** (`/api/v1/simulations`): `GET machines/{id}/parameters`, `POST what-if`,
+  `POST optimize`, `GET machines/{id}/recommendations`, `GET machines/{id}/rl`,
+  `POST machines/{id}/rl/episode`, `GET/DELETE runs[/{id}]`. CPU-bound work runs in a worker
+  thread.
+- **Web:** `/simulation` (What-if, Optimisation, RL control, Saved runs; machine and tab in
+  the URL), an optimisation-recommendations section on machine pages and a "Twin simulation"
+  card in the 3D twin's machine panel linking into the lab.
+
+## 12. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
-- **No authentication yet (M6):** REST write endpoints, simulator control and the WebSocket
+- **No authentication yet (M7):** REST write endpoints, simulator control and the WebSocket
   stream are open to anyone who can reach the API; Mosquitto accepts anonymous clients. Local
   development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
   file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
 
-## 12. Roadmap
+## 13. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -404,5 +466,6 @@ machine_readings (raw, kept) ──► minute_aggregates(asset, since, until)   
 | 3 — 3D digital twin | ✅ Factory floor, 10 machine models, live state/speed/temperature/vibration, view modes, machine pages |
 | 4 — Predictive maintenance | ✅ Historian, feature pipeline, forecasts/degradation/failure risk/RUL (RF/XGBoost/GB vs baselines), prediction API, AI Insights + twin integration (synthetic data) |
 | 5 — Anomaly intelligence | ✅ Load-conditioned multivariate detection (IF, MCD, autoencoder), known/unseen/uncertain, SHAP, drift (PSI/KS/ADWIN), registry with gated promotion and rollback, Anomalies page + machine/twin integration (synthetic data) |
-| 6 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
-| 7 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 6 — Simulation & optimisation | ✅ What-if simulation on the twin, Simulation Lab, multi-objective optimisation, explained recommendations, RL control (PPO) vs conventional baselines; simulation only, physical control disabled |
+| 7 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
+| 8 — Hardware | ESP32/gateway publisher on the same MQTT contract |
