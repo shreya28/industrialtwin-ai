@@ -6,12 +6,14 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import ColumnElement, case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.access import Access, AccessDep, check_assignee, scoped_record
 from app.api.actor import ActorDep, actor_id
-from app.api.deps import PaginationDep, SessionDep, get_or_404, paginate
+from app.api.deps import PaginationDep, SessionDep, paginate
+from app.auth.permissions import Permission
 from app.models import Asset, MachinePrediction
 from app.models.operations import (
     Alert,
@@ -49,10 +51,9 @@ from app.schemas.operations import (
     WorkOrderSummary,
     WorkOrderUpdate,
 )
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep
 
 router = APIRouter(tags=["maintenance"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 PRIORITY_RANK = case(
     {p.value: i for i, p in enumerate(WorkOrderPriority)}, value=WorkOrder.priority, else_=-1
@@ -127,11 +128,18 @@ def _severity(priority: WorkOrderPriority) -> AlertSeverity:
 
 @router.get("/maintenance/recommendations", response_model=list[MaintenanceRecommendation])
 async def maintenance_recommendations(
-    session: SessionDep, runtime: RuntimeDep, machine_id: uuid.UUID | None = None
+    session: SessionDep,
+    runtime: RuntimeDep,
+    access: AccessDep,
+    machine_id: uuid.UUID | None = None,
+    site_id: uuid.UUID | None = None,
 ) -> list[MaintenanceRecommendation]:
     """Maintenance the predictive models suggest now, minus anything that already has an
     open work order. Simulated machines' recommendations are marked ``simulated``."""
     now = datetime.now(UTC)
+    visible = set(
+        await session.scalars(select(Asset.id).where(Asset.site_id.in_(access.site_scope(site_id))))
+    )
     facts, predictions, anomalies = await load_facts(
         session, now, runtime.alerts.prediction_max_age
     )
@@ -145,7 +153,7 @@ async def maintenance_recommendations(
     )
     out = []
     for m in facts:
-        if machine_id and m.asset_id != machine_id:
+        if m.asset_id not in visible or (machine_id and m.asset_id != machine_id):
             continue
         for r in recommendations_for(
             m, predictions.get(m.asset_id, []), anomalies.get(m.asset_id, []), now
@@ -159,7 +167,9 @@ async def maintenance_recommendations(
 @router.get("/work-orders", response_model=Page[WorkOrderSummary])
 async def list_work_orders(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
+    site_id: uuid.UUID | None = None,
     status_: Annotated[list[WorkOrderStatus] | None, Query(alias="status")] = None,
     priority: Annotated[list[WorkOrderPriority] | None, Query()] = None,
     open_: Annotated[
@@ -173,7 +183,11 @@ async def list_work_orders(
     order: Literal["asc", "desc"] = "desc",
 ) -> Page[WorkOrderSummary]:
     col = SORTS[sort]
-    stmt = select(WorkOrder).join(Asset, Asset.id == WorkOrder.asset_id)
+    stmt = (
+        select(WorkOrder)
+        .join(Asset, Asset.id == WorkOrder.asset_id)
+        .where(Asset.site_id.in_(access.site_scope(site_id)))
+    )
     if status_:
         stmt = stmt.where(WorkOrder.status.in_(status_))
     if priority:
@@ -245,11 +259,20 @@ async def _detail(session: AsyncSession, wo: WorkOrder) -> WorkOrderDetail:
 
 @router.post("/work-orders", response_model=WorkOrderDetail, status_code=status.HTTP_201_CREATED)
 async def create_work_order(
-    body: WorkOrderCreate, session: SessionDep, actor: ActorDep, runtime: RuntimeDep
+    body: WorkOrderCreate,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
+    runtime: RuntimeDep,
 ) -> WorkOrderDetail:
     asset = await session.get(Asset, body.asset_id)
-    if asset is None:
+    if asset is None or asset.site_id not in access.sites:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "asset_id does not exist")
+    access.require(Permission.WORK_ORDERS_MANAGE, asset.site_id)
+    access.require_writable(asset.site_id)
+    await check_assignee(
+        session, access, body.assignee_id, asset.site_id, Permission.WORK_ORDERS_ASSIGN
+    )
     assignee = await active_user(session, body.assignee_id, "assignee_id")
     incident = None
     if body.incident_id is not None:
@@ -325,16 +348,34 @@ async def create_work_order(
     return await _detail(session, wo)
 
 
+async def _work_order(
+    session: SessionDep, access: Access, work_order_id: uuid.UUID, permission: Permission | None
+) -> WorkOrder:
+    """A work order on one of the caller's sites (404 otherwise); with a permission, also
+    checks the caller may change it and that the site is not archived."""
+    wo, site_id = await scoped_record(session, access, WorkOrder, work_order_id, "Work order")
+    if permission is not None:
+        access.require(permission, site_id)
+        access.require_writable(site_id)
+    return wo
+
+
 @router.get("/work-orders/{work_order_id}", response_model=WorkOrderDetail)
-async def get_work_order(work_order_id: uuid.UUID, session: SessionDep) -> WorkOrderDetail:
-    return await _detail(session, await get_or_404(session, WorkOrder, work_order_id))
+async def get_work_order(
+    work_order_id: uuid.UUID, session: SessionDep, access: AccessDep
+) -> WorkOrderDetail:
+    return await _detail(session, await _work_order(session, access, work_order_id, None))
 
 
 @router.patch("/work-orders/{work_order_id}", response_model=WorkOrderDetail)
 async def update_work_order(
-    work_order_id: uuid.UUID, body: WorkOrderUpdate, session: SessionDep, actor: ActorDep
+    work_order_id: uuid.UUID,
+    body: WorkOrderUpdate,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
 ) -> WorkOrderDetail:
-    wo = await get_or_404(session, WorkOrder, work_order_id)
+    wo = await _work_order(session, access, work_order_id, Permission.WORK_ORDERS_MANAGE)
     if wo.status not in OPEN_WORK_ORDER_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, f"work order is {wo.status.value}")
     changed: dict[str, Any] = {}
@@ -365,9 +406,10 @@ async def change_work_order_status(
     body: WorkOrderStatusChange,
     session: SessionDep,
     actor: ActorDep,
+    access: AccessDep,
     runtime: RuntimeDep,
 ) -> WorkOrderDetail:
-    wo = await get_or_404(session, WorkOrder, work_order_id)
+    wo = await _work_order(session, access, work_order_id, Permission.WORK_ORDERS_MANAGE)
     try:
         check_work_order_transition(
             wo.status,
@@ -443,9 +485,16 @@ async def assign_work_order(
     body: AssignBody,
     session: SessionDep,
     actor: ActorDep,
+    access: AccessDep,
     runtime: RuntimeDep,
 ) -> WorkOrderDetail:
-    wo = await get_or_404(session, WorkOrder, work_order_id)
+    wo, site_id = await scoped_record(session, access, WorkOrder, work_order_id, "Work order")
+    access.require_writable(site_id)
+    if body.assignee_id is None or body.assignee_id != access.user.id:
+        access.require(Permission.WORK_ORDERS_ASSIGN, site_id)
+    else:
+        access.require(Permission.WORK_ORDERS_MANAGE, site_id)
+    await check_assignee(session, access, body.assignee_id, site_id, Permission.WORK_ORDERS_ASSIGN)
     if wo.status not in OPEN_WORK_ORDER_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, f"work order is {wo.status.value}")
     assignee = await active_user(session, body.assignee_id, "assignee_id")
@@ -485,9 +534,13 @@ async def assign_work_order(
     status_code=status.HTTP_201_CREATED,
 )
 async def add_work_order_note(
-    work_order_id: uuid.UUID, body: NoteBody, session: SessionDep, actor: ActorDep
+    work_order_id: uuid.UUID,
+    body: NoteBody,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
 ) -> WorkOrderDetail:
-    wo = await get_or_404(session, WorkOrder, work_order_id)
+    wo = await _work_order(session, access, work_order_id, Permission.NOTES_ADD)
     _event(session, wo, "note", actor, note=body.note)
     await session.commit()
     return await _detail(session, wo)

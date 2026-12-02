@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { EventTimeline } from "@/components/operations/event-timeline";
 import {
   ErrorNote,
@@ -188,6 +189,7 @@ function CreateWorkOrder({ incident, onCreated }: { incident: IncidentDetail; on
 }
 
 export function IncidentView() {
+  const { can } = useAuth();
   const { id } = useParams<{ id: string }>();
   const [incident, setIncident] = useState<IncidentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -308,7 +310,7 @@ export function IncidentView() {
             <h3 className="mb-3 text-sm font-semibold">Investigation timeline</h3>
             <EventTimeline
               events={incident.events}
-              canNote={!closed}
+              canNote={!closed && can("notes.add")}
               onNote={async (note) => {
                 const updated = await ops.incidents.note(incident.id, note);
                 setIncident(updated);
@@ -321,7 +323,11 @@ export function IncidentView() {
         <aside className="space-y-4">
           <section className={card} aria-label="Status">
             <h3 className="mb-2 text-sm font-semibold">Status</h3>
-            <StatusActions incident={incident} onChanged={setIncident} />
+            {can("incidents.manage") ? (
+              <StatusActions incident={incident} onChanged={setIncident} />
+            ) : (
+              <p className="text-[11px] text-muted-foreground">Your role can view this incident but not change it.</p>
+            )}
           </section>
 
           <section className={card} aria-label="Assignment">
@@ -329,7 +335,7 @@ export function IncidentView() {
             <UserSelect
               users={users}
               value={incident.assignee?.id ?? null}
-              disabled={closed || assign.busy}
+              disabled={closed || assign.busy || !can("incidents.manage")}
               className="w-full"
               aria-label="Assignee"
               onChange={async (uid) => {
@@ -345,7 +351,7 @@ export function IncidentView() {
               <Field label="Severity">
                 <Select
                   value={severity || incident.severity}
-                  disabled={closed || edit.busy}
+                  disabled={closed || edit.busy || !can("incidents.manage")}
                   onChange={async (e) => {
                     const next = e.target.value as Severity;
                     setSeverity(next);
@@ -398,7 +404,9 @@ export function IncidentView() {
               ))}
               {incident.work_orders.length === 0 && <li className="text-xs text-muted-foreground">None yet.</li>}
             </ul>
-            {!closed && <CreateWorkOrder incident={incident} onCreated={() => void load()} />}
+            {!closed && can("work_orders.manage") && (
+              <CreateWorkOrder incident={incident} onCreated={() => void load()} />
+            )}
           </section>
         </aside>
       </div>

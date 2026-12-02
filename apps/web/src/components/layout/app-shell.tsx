@@ -1,6 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { SiteScoped } from "@/components/auth/auth-provider";
+import { SiteSelector, UserMenu } from "@/components/auth/access";
 import { AppSidebar, NAV } from "@/components/layout/app-sidebar";
 import { OpsHeaderControls } from "@/components/operations/header-controls";
 import { cn } from "@/lib/utils";
@@ -28,7 +30,9 @@ export function AppShell({
           <h1 className="truncate text-sm font-semibold tracking-tight">{title}</h1>
           <div className="ml-auto flex items-center gap-2">
             {actions}
+            <SiteSelector />
             <OpsHeaderControls />
+            <UserMenu />
           </div>
         </header>
         <nav
@@ -51,7 +55,9 @@ export function AppShell({
             </Link>
           ))}
         </nav>
-        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 md:p-6">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 md:p-6">
+          <SiteScoped>{children}</SiteScoped>
+        </main>
       </div>
     </div>
   );

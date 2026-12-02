@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select, update
 
 from app.api.actor import ActorDep, require_actor
-from app.api.deps import PaginationDep, SessionDep, get_or_404, paginate
+from app.api.deps import PaginationDep, SessionDep, paginate
 from app.core.config import get_settings
 from app.models.operations import Notification
 from app.schemas.common import Page
@@ -68,9 +68,10 @@ async def mark_read(
     notification_id: uuid.UUID, session: SessionDep, actor: ActorDep
 ) -> Notification:
     user = require_actor(actor)
-    note = await get_or_404(session, Notification, notification_id)
-    if note.recipient_id != user.id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "not your notification")
+    note = await session.get(Notification, notification_id)
+    if note is None or note.recipient_id != user.id:
+        # Other people's notifications are indistinguishable from missing ones.
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Notification not found")
     if note.read_at is None:
         note.read_at = datetime.now(UTC)
         await session.commit()

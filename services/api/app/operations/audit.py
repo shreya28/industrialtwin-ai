@@ -1,6 +1,7 @@
 """Audit log helper: one append-only row per important change."""
 
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -27,14 +28,18 @@ def audit(
     entity_id: uuid.UUID,
     actor_id: uuid.UUID | None,
     at: datetime | None = None,
+    site_id: uuid.UUID | None = None,
+    organization_id: uuid.UUID | None = None,
+    fields: Mapping[str, Any] | None = None,
     **changes: Any,
 ) -> AuditLog:
     """Add an audit entry to the session (committed with the change it records).
 
-    ``changes`` values may be ``(old, new)`` pairs or single values.
+    ``fields`` and ``changes`` values may be ``(old, new)`` pairs or single values. ``site_id`` and
+    ``organization_id`` are filled by a database trigger from the entity when omitted.
     """
     plain: dict[str, Any] = {}
-    for key, value in changes.items():
+    for key, value in {**(fields or {}), **changes}.items():
         if isinstance(value, tuple):
             plain[key] = [_plain(v) for v in value]
         else:
@@ -46,6 +51,8 @@ def audit(
         entity_id=entity_id,
         actor_id=actor_id,
         changes=plain,
+        site_id=site_id,
+        organization_id=organization_id,
     )
     if at is not None:
         entry.at = at

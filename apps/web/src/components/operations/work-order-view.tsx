@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { EventTimeline } from "@/components/operations/event-timeline";
 import {
   ErrorNote,
@@ -142,6 +143,7 @@ function EditDetails({ wo, onChanged }: { wo: WorkOrderDetail; onChanged: (w: Wo
 }
 
 export function WorkOrderView() {
+  const { can } = useAuth();
   const { id } = useParams<{ id: string }>();
   const [wo, setWo] = useState<WorkOrderDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -236,7 +238,7 @@ export function WorkOrderView() {
             <h3 className="mb-3 text-sm font-semibold">History</h3>
             <EventTimeline
               events={wo.events}
-              canNote
+              canNote={can("notes.add")}
               onNote={async (note) => {
                 const updated = await ops.workOrders.note(wo.id, note);
                 setWo(updated);
@@ -248,14 +250,18 @@ export function WorkOrderView() {
         <aside className="space-y-4">
           <section className={card} aria-label="Status">
             <h3 className="mb-2 text-sm font-semibold">Status</h3>
-            <StatusActions wo={wo} onChanged={setWo} />
+            {can("work_orders.manage") ? (
+              <StatusActions wo={wo} onChanged={setWo} />
+            ) : (
+              <p className="text-[11px] text-muted-foreground">Your role can view this work order but not change it.</p>
+            )}
           </section>
           <section className={card} aria-label="Technician">
             <h3 className="mb-2 text-sm font-semibold">Technician</h3>
             <UserSelect
               users={users}
               value={wo.assignee?.id ?? null}
-              disabled={!open || assign.busy}
+              disabled={!open || assign.busy || !can("work_orders.manage")}
               className="w-full"
               aria-label="Technician"
               onChange={async (uid) => {
@@ -277,7 +283,7 @@ export function WorkOrderView() {
               <dt className="text-muted-foreground">Completed</dt>
               <dd>{formatDate(wo.completed_at)}</dd>
             </dl>
-            {open && <EditDetails key={wo.updated_at} wo={wo} onChanged={setWo} />}
+            {open && can("work_orders.manage") && <EditDetails key={wo.updated_at} wo={wo} onChanged={setWo} />}
           </section>
         </aside>
       </div>

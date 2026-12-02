@@ -15,7 +15,6 @@ import {
   Select,
   SeverityBadge,
 } from "@/components/operations/shared";
-import { AuditPanel, TeamPanel } from "@/components/operations/team-panel";
 import { Button } from "@/components/ui/button";
 import { useLiveStream, type LiveEvent } from "@/lib/live";
 import {
@@ -32,9 +31,9 @@ const TABS = [
   { id: "alerts", label: "Alerts" },
   { id: "incidents", label: "Incidents" },
   { id: "machines", label: "Machines" },
-  { id: "team", label: "Team" },
-  { id: "audit", label: "Audit log" },
 ] as const;
+/** Milestone 8 moved these to Settings; old links still land in the right place. */
+const MOVED: Record<string, string> = { team: "/settings?tab=team", audit: "/settings?tab=audit" };
 type Tab = (typeof TABS)[number]["id"];
 const REFRESH_MS = 15_000;
 
@@ -273,6 +272,10 @@ export function OperationsView() {
   const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   useEffect(() => {
+    if (requested && MOVED[requested]) router.replace(MOVED[requested]);
+  }, [requested, router]);
+
+  useEffect(() => {
     const controller = new AbortController();
     ops.summary(controller.signal).then(
       (s) => {
@@ -322,6 +325,12 @@ export function OperationsView() {
             {t.label}
           </button>
         ))}
+        <Link
+          href="/settings?tab=team"
+          className="ml-auto shrink-0 self-center px-2 text-[11px] text-muted-foreground hover:text-foreground"
+        >
+          Team and audit log are in Settings →
+        </Link>
       </div>
       <div role="tabpanel">
         {tab === "alerts" && <AlertsPanel
@@ -332,8 +341,6 @@ export function OperationsView() {
           />}
         {tab === "incidents" && <IncidentsPanel refreshKey={refreshKey} onChanged={refresh} />}
         {tab === "machines" && <MachinesPanel refreshKey={refreshKey} />}
-        {tab === "team" && <TeamPanel onChanged={refresh} />}
-        {tab === "audit" && <AuditPanel refreshKey={refreshKey} />}
       </div>
     </div>
   );

@@ -661,29 +661,65 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Who the browser is acting as (milestone 7). Sent as X-Acting-User to attribute changes
- * and select notifications. Asserted by the client, not authenticated.
- */
-export const ACTING_USER_KEY = "industrialtwin.actingUser";
-export const ACTING_USER_EVENT = "industrialtwin:acting-user";
+/** Fired when the API answers 401: the session ended, so the app shows the sign-in page. */
+export const UNAUTHORIZED_EVENT = "industrialtwin:unauthorized";
 
-export function actingUserId(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(ACTING_USER_KEY);
-  } catch {
-    return null;
-  }
+// --- site scope (milestone 8) ----------------------------------------------------------------
+
+/**
+ * The site chosen in the header (null = all the caller's sites). List endpoints below accept
+ * `site_id`; it is added to those GET requests so every view follows the selector. The API
+ * still enforces access: a site the caller cannot reach answers 404.
+ */
+let siteScope: string | null = null;
+
+export function setSiteScope(siteId: string | null): void {
+  siteScope = siteId;
+}
+
+export function getSiteScope(): string | null {
+  return siteScope;
+}
+
+const SITE_SCOPED_PATHS = new Set([
+  "/api/v1/assets",
+  "/api/v1/machines",
+  "/api/v1/dashboard/overview",
+  "/api/v1/predictions/latest",
+  "/api/v1/anomalies",
+  "/api/v1/anomalies/latest",
+  "/api/v1/anomalies/summary",
+  "/api/v1/sensors/latest",
+  "/api/v1/alerts",
+  "/api/v1/incidents",
+  "/api/v1/work-orders",
+  "/api/v1/maintenance/recommendations",
+  "/api/v1/operations/summary",
+  "/api/v1/operations/machines",
+]);
+
+/** Adds `site_id` to scoped list requests when a site is selected and none is given. */
+export function scopedPath(path: string, siteId: string | null = siteScope): string {
+  if (!siteId) return path;
+  const [base, search = ""] = path.split("?", 2);
+  if (!SITE_SCOPED_PATHS.has(base)) return path;
+  const params = new URLSearchParams(search);
+  if (params.has("site_id")) return path;
+  params.set("site_id", siteId);
+  return `${base}?${params}`;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
-  const headers = new Headers(init?.headers);
-  const actor = actingUserId();
-  if (actor) headers.set("X-Acting-User", actor);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const url = method === "GET" ? scopedPath(path) : path;
   try {
-    res = await fetch(`${config.apiBaseUrl}${path}`, { cache: "no-store", ...init, headers });
+    // The session is an httpOnly cookie set by the API; `include` sends it cross-port.
+    res = await fetch(`${config.apiBaseUrl}${url}`, {
+      cache: "no-store",
+      credentials: "include",
+      ...init,
+    });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiError("API unreachable");
@@ -700,6 +736,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
     } catch {
       // keep the generic message
+    }
+    if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/api/v1/auth/")) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     }
     throw new ApiError(message, res.status);
   }

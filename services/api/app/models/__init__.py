@@ -26,6 +26,7 @@ from app.models.operations import (
     WorkOrderPriority,
     WorkOrderStatus,
 )
+from app.models.org import AuthSession, Invitation, Organization, SiteMembership
 from app.models.prediction import MachinePrediction
 from app.models.reading import SensorReading
 from app.models.sensor import Sensor
@@ -43,21 +44,25 @@ __all__ = [
     "AssetStatus",
     "AssetType",
     "AuditLog",
+    "AuthSession",
     "DriftEvent",
     "Incident",
     "IncidentEvent",
     "IncidentStatus",
+    "Invitation",
     "MachineAnomaly",
     "MachinePrediction",
     "MachineReading",
     "MachineState",
     "MachineStateRecord",
     "Notification",
+    "Organization",
     "Sensor",
     "SensorReading",
     "SensorType",
     "SimulationRun",
     "Site",
+    "SiteMembership",
     "User",
     "UserRole",
     "WorkOrder",

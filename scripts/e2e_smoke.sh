@@ -13,6 +13,11 @@ cd "$(dirname "$0")/.."
 API=${API:-http://localhost:8000}
 WEB=${WEB:-http://localhost:3000}
 
+TOKEN=""  # set after sign-in; every API call then carries it
+# All requests go through this wrapper so they are signed in once a session exists.
+curl() {
+  if [[ -n "$TOKEN" ]]; then command curl -H "Authorization: Bearer $TOKEN" "$@"; else command curl "$@"; fi
+}
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 step() { printf '\n==> %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n' "$*" >&2; docker compose ps >&2; docker compose logs --tail 80 >&2; exit 1; }
@@ -37,6 +42,25 @@ docker compose up -d --build --wait --wait-timeout 300 || fail "stack did not be
 
 step "API health: postgres, redis and mqtt all ok"
 wait_for "$API/api/v1/health" "all(x['status']=='ok' for x in d['dependencies'])" 60
+
+step "Sign-in required: the API refuses requests without a session (milestone 8)"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$API/api/v1/machines")
+[[ "$code" == "401" ]] || fail "unauthenticated GET /machines returned $code, expected 401"
+
+step "Creating a run-specific organization admin and signing in"
+STAMP=$(date +%s)
+ADMIN_EMAIL="e2e.admin.$STAMP@example.com"
+ADMIN_PW=$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')
+ITW_ADMIN_PASSWORD="$ADMIN_PW" docker compose exec -T -e ITW_ADMIN_PASSWORD api \
+  python -m app.scripts.create_admin --email "$ADMIN_EMAIL" --name "E2E Admin" >/dev/null \
+  || fail "create_admin failed"
+login() {  # email password -> session token
+  python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[1], "password": sys.argv[2], "issue_token": True}))' "$1" "$2" \
+    | command curl -fsS -X POST "$API/api/v1/auth/login" -H 'content-type: application/json' -d @- \
+    | json "d['token']"
+}
+TOKEN=$(login "$ADMIN_EMAIL" "$ADMIN_PW") || fail "admin sign-in failed"
+curl -fsS "$API/api/v1/auth/me" | json "d['user']['role']" | grep -qx org_admin || fail "/auth/me is not the admin"
 
 step "Fleet registered: 10 machines"
 wait_for "$API/api/v1/machines" "d['total']==10" 30
@@ -141,18 +165,31 @@ step "Operations: alert engine, incident lifecycle, work order, notifications (m
 curl -fsS -X POST "$API/api/v1/alerts/evaluate" | json "sorted(d)" || fail "alert evaluation failed"
 curl -fsS "$API/api/v1/operations/summary" \
   | json "(d['active_alerts_total'], d['engine_last_run_at'] is not None)" || fail "summary failed"
-STAMP=$(date +%s)
-post() {  # POST JSON, acting as $ACTOR when set
-  local actor=()
-  if [[ -n "${ACTOR:-}" ]]; then actor=(-H "X-Acting-User: $ACTOR"); fi
-  curl -fsS -X POST "$API/api/v1/$1" -H 'content-type: application/json' ${actor[@]+"${actor[@]}"} -d "$2"
+post() {  # POST JSON as the current $TOKEN
+  curl -fsS -X POST "$API/api/v1/$1" -H 'content-type: application/json' -d "$2"
 }
-ACTOR=""
-ENG=$(post users "{\"name\": \"E2E Engineer\", \"email\": \"e2e.eng.$STAMP@example.com\", \"role\": \"engineer\"}" | json "d['id']") \
-  || fail "user create failed"
-TECH=$(post users "{\"name\": \"E2E Tech\", \"email\": \"e2e.tech.$STAMP@example.com\", \"role\": \"technician\"}" | json "d['id']") \
-  || fail "user create failed"
-ACTOR=$ENG
+ADMIN_TOKEN=$TOKEN
+SITE=$(curl -fsS "$API/api/v1/sites" | json "d['items'][0]['id']") || fail "GET /sites failed"
+# Invite a person to the site and accept the one-time link; prints "<user id> <session token>".
+invite() {  # name email role
+  local res link pw
+  res=$(post users/invitations "{\"name\": \"$1\", \"email\": \"$2\", \"role\": \"$3\", \"site_ids\": [\"$SITE\"]}") \
+    || fail "invitation for $3 failed"
+  link=$(printf '%s' "$res" | json "d['invitation_url'].split('token=')[1]")
+  pw=$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')
+  python3 -c 'import json,sys; print(json.dumps({"token": sys.argv[1], "password": sys.argv[2], "issue_token": True}))' "$link" "$pw" \
+    | command curl -fsS -X POST "$API/api/v1/auth/invitations/accept" -H 'content-type: application/json' -d @- \
+    | json "d['user']['id'] + ' ' + d['token']"
+}
+read -r _MGR MGR_TOKEN < <(invite "E2E Manager" "e2e.mgr.$STAMP@example.com" site_manager)
+read -r TECH TECH_TOKEN < <(invite "E2E Tech" "e2e.tech.$STAMP@example.com" maintenance_engineer)
+read -r _VIEWER VIEWER_TOKEN < <(invite "E2E Viewer" "e2e.viewer.$STAMP@example.com" viewer)
+[[ -n "$MGR_TOKEN" && -n "$TECH_TOKEN" && -n "$VIEWER_TOKEN" ]] || fail "accepting invitations failed"
+TOKEN=$VIEWER_TOKEN
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/incidents" \
+  -H 'content-type: application/json' -d "{\"asset_id\": \"$MID\", \"title\": \"not allowed\", \"severity\": \"warning\"}")
+[[ "$code" == "403" ]] || fail "a viewer opening an incident returned $code, expected 403"
+TOKEN=$MGR_TOKEN
 INC=$(post incidents "{\"asset_id\": \"$MID\", \"title\": \"E2E incident\", \"severity\": \"warning\", \"assignee_id\": \"$TECH\"}" \
   | json "d['id']") || fail "incident create failed"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/incidents/$INC/status" \
@@ -167,11 +204,21 @@ WO=$(post work-orders "{\"asset_id\": \"$MID\", \"title\": \"E2E work order\", \
 post "work-orders/$WO/status" '{"status": "in_progress"}' >/dev/null || fail "start failed"
 post "work-orders/$WO/status" '{"status": "completed", "completion_notes": "e2e"}' \
   | json "d['status']" | grep -qx completed || fail "work order not completed"
-curl -fsS "$API/api/v1/notifications/unread-count" -H "X-Acting-User: $TECH" \
+TOKEN=$TECH_TOKEN
+curl -fsS "$API/api/v1/notifications/unread-count" \
   | json "d['unread'] >= 2 and d['channels'] == ['in_app']" | grep -qx True \
   || fail "technician was not notified in-app"
 curl -fsS "$API/api/v1/operations/machines/$MID/timeline" | json "d['total'] >= 4" | grep -qx True \
   || fail "machine timeline missing entries"
+
+step "Fleet overview and audit log (milestone 8)"
+TOKEN=$ADMIN_TOKEN
+curl -fsS "$API/api/v1/fleet/overview" \
+  | json "d['totals']['machines'] == 10 and 'operational_efficiency' in [u['metric'] for u in d['unavailable']]" \
+  | grep -qx True || fail "fleet overview wrong"
+curl -fsS "$API/api/v1/audit?q=e2e.tech.$STAMP&limit=100" \
+  | json "{'user.invited', 'user.invitation_accepted'} <= {a['action'] for a in d['items']}" | grep -qx True \
+  || fail "invitation not in the audit log"
 
 step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab, operations, maintenance)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
@@ -180,6 +227,9 @@ curl -fsS -o /dev/null "$WEB/anomalies" || fail "web /anomalies not reachable"
 curl -fsS -o /dev/null "$WEB/simulation" || fail "web /simulation not reachable"
 curl -fsS -o /dev/null "$WEB/operations" || fail "web /operations not reachable"
 curl -fsS -o /dev/null "$WEB/maintenance" || fail "web /maintenance not reachable"
+curl -fsS -o /dev/null "$WEB/fleet" || fail "web /fleet not reachable"
+curl -fsS -o /dev/null "$WEB/settings" || fail "web /settings not reachable"
+curl -fsS -o /dev/null "$WEB/login" || fail "web /login not reachable"
 
 printf '\nE2E SMOKE TEST PASSED\n'
 if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

@@ -1,5 +1,5 @@
 """Milestone 7 storage: alerts, incidents, maintenance work orders, notifications, users
-and the audit log.
+and the audit log (users became sign-in accounts in milestone 8).
 
 History is preserved: machines with alerts, incidents or work orders cannot be deleted
 (RESTRICT), users are deactivated rather than deleted, and status changes are recorded as
@@ -32,10 +32,13 @@ from app.models.mixins import Timestamps, UUIDPrimaryKey, str_enum
 
 
 class UserRole(StrEnum):
+    """Milestone 8 roles, from most to least privileged (see ``app.auth.permissions``)."""
+
+    ORG_ADMIN = "org_admin"
+    SITE_MANAGER = "site_manager"
+    MAINTENANCE_ENGINEER = "maintenance_engineer"
     OPERATOR = "operator"
-    TECHNICIAN = "technician"
-    ENGINEER = "engineer"
-    MANAGER = "manager"
+    VIEWER = "viewer"
 
 
 class AlertSeverity(StrEnum):
@@ -88,18 +91,29 @@ class WorkOrderPriority(StrEnum):
 
 
 class User(UUIDPrimaryKey, Timestamps, Base):
-    """A person who can be assigned incidents and work orders.
+    """A person in one organization: a sign-in account once they have set a password.
 
-    Not an account: there is no login yet. The acting user is asserted by the client
-    (``X-Acting-User``) and is not verified; authentication is a later milestone.
+    Status: *invited* (no password yet), *active*, or *deactivated* (``active`` false).
+    Users are deactivated, never deleted, so history that names them stays intact.
     """
 
     __tablename__ = "users"
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="RESTRICT"), index=True
+    )
     name: Mapped[str] = mapped_column(String(120))
     email: Mapped[str] = mapped_column(String(254), unique=True)
     role: Mapped[UserRole] = mapped_column(str_enum(UserRole, "user_role"))
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def status(self) -> str:
+        if not self.active:
+            return "deactivated"
+        return "active" if self.password_hash else "invited"
 
 
 class Alert(UUIDPrimaryKey, Base):
@@ -299,16 +313,22 @@ class Notification(UUIDPrimaryKey, Base):
 
 
 class AuditLog(UUIDPrimaryKey, Base):
-    """Append-only record of important changes (statuses, assignments, creations)."""
+    """Append-only record of important changes.
+
+    A database trigger rejects UPDATE and DELETE (migration 0008), and another fills
+    ``site_id`` and ``organization_id`` from the entity when the writer did not.
+    """
 
     __tablename__ = "audit_log"
     __table_args__ = (
         Index("ix_audit_log_entity", "entity_type", "entity_id", "at"),
         Index("ix_audit_log_at", "at"),
+        Index("ix_audit_log_organization_id_at", "organization_id", "at"),
+        Index("ix_audit_log_site_id_at", "site_id", "at"),
     )
 
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # NULL = the system (alert engine, scheduler). Asserted, not authenticated (see User).
+    # NULL = the system (alert engine, scheduler) or an unauthenticated attempt.
     actor_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT")
     )
@@ -316,3 +336,6 @@ class AuditLog(UUIDPrimaryKey, Base):
     entity_type: Mapped[str] = mapped_column(String(24))
     entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     changes: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # No foreign keys: audit rows must outlive (and never block) changes to what they name.
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

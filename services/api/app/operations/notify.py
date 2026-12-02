@@ -18,11 +18,13 @@ from typing import Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models import Asset, Site, SiteMembership
 from app.models.operations import AlertSeverity, Notification, User, UserRole
 from app.telemetry.hub import Hub
 
 # Who hears about critical alerts and new incidents when nobody is assigned yet.
-RESPONDER_ROLES = (UserRole.OPERATOR, UserRole.ENGINEER, UserRole.MANAGER)
+# Only people who can reach the machine's site are told (milestone 8).
+RESPONDER_ROLES = (UserRole.OPERATOR, UserRole.MAINTENANCE_ENGINEER, UserRole.SITE_MANAGER)
 
 
 class Channel(Protocol):
@@ -64,18 +66,30 @@ class NotificationService:
         self.channels = channels
 
     @staticmethod
-    async def responders(session: AsyncSession) -> list[uuid.UUID]:
+    async def _site_people(
+        session: AsyncSession, asset_id: uuid.UUID, roles: Iterable[UserRole]
+    ) -> list[uuid.UUID]:
+        """Active users with one of ``roles`` who are members of the asset's site."""
         rows = await session.scalars(
-            select(User.id).where(User.active.is_(True), User.role.in_(RESPONDER_ROLES))
+            select(User.id)
+            .join(SiteMembership, SiteMembership.user_id == User.id)
+            .join(Asset, Asset.site_id == SiteMembership.site_id)
+            .join(Site, Site.id == Asset.site_id)
+            .where(
+                Asset.id == asset_id,
+                User.organization_id == Site.organization_id,
+                User.active.is_(True),
+                User.password_hash.is_not(None),
+                User.role.in_(list(roles)),
+            )
         )
         return list(rows)
 
-    @staticmethod
-    async def technicians(session: AsyncSession) -> list[uuid.UUID]:
-        rows = await session.scalars(
-            select(User.id).where(User.active.is_(True), User.role == UserRole.TECHNICIAN)
-        )
-        return list(rows)
+    async def responders(self, session: AsyncSession, asset_id: uuid.UUID) -> list[uuid.UUID]:
+        return await self._site_people(session, asset_id, RESPONDER_ROLES)
+
+    async def technicians(self, session: AsyncSession, asset_id: uuid.UUID) -> list[uuid.UUID]:
+        return await self._site_people(session, asset_id, [UserRole.MAINTENANCE_ENGINEER])
 
     def notify(
         self,

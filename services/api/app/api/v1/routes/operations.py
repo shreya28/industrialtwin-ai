@@ -5,10 +5,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from sqlalchemy import func, or_, select
 
-from app.api.deps import PaginationDep, SessionDep, get_or_404
+from app.api.access import AccessDep, scoped_asset
+from app.api.deps import PaginationDep, SessionDep
 from app.models import Asset
 from app.models.operations import (
     SEVERITY_RANK,
@@ -29,31 +30,38 @@ from app.operations.lifecycle import (
 )
 from app.schemas.common import Page
 from app.schemas.operations import MachineOperations, OperationsSummary, TimelineItem
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep
 
 router = APIRouter(prefix="/operations", tags=["operations"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 
 @router.get("/summary", response_model=OperationsSummary)
-async def summary(session: SessionDep, runtime: RuntimeDep) -> OperationsSummary:
+async def summary(
+    session: SessionDep,
+    runtime: RuntimeDep,
+    access: AccessDep,
+    site_id: Annotated[uuid.UUID | None, Query(description="One site (default: all yours)")] = None,
+) -> OperationsSummary:
     now = datetime.now(UTC)
+    machines_q = select(Asset.id).where(Asset.site_id.in_(access.site_scope(site_id)))
     by_sev = dict(
         (sev, n)
         for sev, n in await session.execute(
             select(Alert.severity, func.count())
-            .where(Alert.status != AlertStatus.RESOLVED)
+            .where(Alert.status != AlertStatus.RESOLVED, Alert.asset_id.in_(machines_q))
             .group_by(Alert.severity)
         )
     )
     unack = await session.scalar(
-        select(func.count()).select_from(Alert).where(Alert.status == AlertStatus.ACTIVE)
+        select(func.count())
+        .select_from(Alert)
+        .where(Alert.status == AlertStatus.ACTIVE, Alert.asset_id.in_(machines_q))
     )
     by_status = dict(
         (st, n)
         for st, n in await session.execute(
             select(Incident.status, func.count())
-            .where(Incident.status.in_(OPEN_INCIDENT_STATUSES))
+            .where(Incident.status.in_(OPEN_INCIDENT_STATUSES), Incident.asset_id.in_(machines_q))
             .group_by(Incident.status)
         )
     )
@@ -63,22 +71,31 @@ async def summary(session: SessionDep, runtime: RuntimeDep) -> OperationsSummary
         .where(
             Incident.status.in_(OPEN_INCIDENT_STATUSES),
             Incident.severity == AlertSeverity.CRITICAL,
+            Incident.asset_id.in_(machines_q),
         )
     )
     wo_status = dict(
         (st, n)
         for st, n in await session.execute(
             select(WorkOrder.status, func.count())
-            .where(WorkOrder.status.in_(OPEN_WORK_ORDER_STATUSES))
+            .where(
+                WorkOrder.status.in_(OPEN_WORK_ORDER_STATUSES), WorkOrder.asset_id.in_(machines_q)
+            )
             .group_by(WorkOrder.status)
         )
     )
     overdue = await session.scalar(
         select(func.count())
         .select_from(WorkOrder)
-        .where(WorkOrder.status.in_(OPEN_WORK_ORDER_STATUSES), WorkOrder.due_at < now)
+        .where(
+            WorkOrder.status.in_(OPEN_WORK_ORDER_STATUSES),
+            WorkOrder.due_at < now,
+            WorkOrder.asset_id.in_(machines_q),
+        )
     )
+    mine = set(await session.scalars(machines_q))
     facts, _, _ = await load_facts(session, now, runtime.alerts.prediction_max_age)
+    facts = [m for m in facts if m.asset_id in mine]
     return OperationsSummary(
         active_alerts={s.value: by_sev.get(s, 0) for s in AlertSeverity},
         active_alerts_total=sum(by_sev.values()),
@@ -96,7 +113,9 @@ async def summary(session: SessionDep, runtime: RuntimeDep) -> OperationsSummary
 @router.get("/machines", response_model=Page[MachineOperations])
 async def machine_history(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
+    site_id: uuid.UUID | None = None,
     q: Annotated[str | None, Query(max_length=100, description="Search tag or name")] = None,
     with_activity: bool = Query(False, description="Only machines with any alert/incident/WO"),
     sort: Literal[
@@ -106,7 +125,11 @@ async def machine_history(
 ) -> Page[MachineOperations]:
     """Machine-wise alert, incident and maintenance history. Machine counts are small (one
     plant), so aggregation is per query and sorting happens in memory."""
-    stmt = select(Asset.id, Asset.tag, Asset.name).order_by(Asset.tag)
+    stmt = (
+        select(Asset.id, Asset.tag, Asset.name)
+        .where(Asset.site_id.in_(access.site_scope(site_id)))
+        .order_by(Asset.tag)
+    )
     if q:
         stmt = stmt.where(or_(Asset.tag.ilike(f"%{q}%"), Asset.name.ilike(f"%{q}%")))
     assets = list(await session.execute(stmt))
@@ -180,11 +203,11 @@ async def machine_history(
 
 @router.get("/machines/{machine_id}/timeline", response_model=Page[TimelineItem])
 async def machine_timeline(
-    machine_id: uuid.UUID, session: SessionDep, page: PaginationDep
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep, page: PaginationDep
 ) -> Page[TimelineItem]:
     """Everything that happened operationally on one machine, newest first: alerts raised
     and resolved, incidents opened and their status changes, work orders and theirs."""
-    asset = await get_or_404(session, Asset, machine_id)
+    asset = await scoped_asset(session, access, machine_id)
     items: list[TimelineItem] = []
 
     for a in await session.scalars(select(Alert).where(Alert.asset_id == asset.id)):

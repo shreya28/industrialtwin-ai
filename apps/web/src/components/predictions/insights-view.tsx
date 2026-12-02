@@ -4,6 +4,7 @@ import { Loader2, Play } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { MachineInsight } from "@/components/predictions/machine-insight";
 import { ModelPerformance } from "@/components/predictions/model-performance";
 import { RiskBadge } from "@/components/predictions/risk-badge";
@@ -20,6 +21,7 @@ const HISTORY_MINUTES = 120;
 const MAX_POINTS = 4_000;
 
 export function InsightsView() {
+  const { can } = useAuth();
   const fleet = useFleet();
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
@@ -104,6 +106,7 @@ export function InsightsView() {
         </div>
         <div className="flex items-center gap-2">
           <ConnectionPill state={fleet.connection} />
+          {can("platform.control") && (
           <Button size="sm" onClick={runNow} disabled={running || !model?.available}>
             {running ? (
               <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -112,6 +115,7 @@ export function InsightsView() {
             )}
             Predict now
           </Button>
+          )}
         </div>
       </div>
       {runMessage && <p className="text-sm text-muted-foreground">{runMessage}</p>}

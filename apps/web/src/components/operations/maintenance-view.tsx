@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { useDebounced } from "@/components/operations/alerts-panel";
 import { useMachineList } from "@/components/operations/incidents-panel";
 import {
@@ -55,6 +56,7 @@ function RecommendationCard({
 }) {
   const [assignee, setAssignee] = useState<string | null>(null);
   const { busy, error, run } = useAction();
+  const { can } = useAuth();
   return (
     <li className="space-y-2 rounded-lg border border-border bg-card/70 p-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -72,10 +74,13 @@ function RecommendationCard({
         <span className="text-muted-foreground">Recommended: </span>
         {rec.recommended_action}
       </p>
+      {can("work_orders.manage") && (
       <div className="flex flex-wrap items-end gap-2 border-t border-border pt-2">
-        <Field label="Technician">
-          <UserSelect users={users} value={assignee} onChange={setAssignee} />
-        </Field>
+        {can("work_orders.assign") && (
+          <Field label="Technician">
+            <UserSelect users={users} value={assignee} onChange={setAssignee} />
+          </Field>
+        )}
         <Button
           size="sm"
           disabled={busy}
@@ -100,6 +105,7 @@ function RecommendationCard({
           Create work order
         </Button>
       </div>
+      )}
       <ErrorNote error={error} />
     </li>
   );
@@ -188,6 +194,7 @@ function NewWorkOrder({ users, onDone }: { users: User[]; onDone: () => void }) 
 }
 
 export function MaintenanceView() {
+  const { can } = useAuth();
   const { users } = useUsers();
   const [recs, setRecs] = useState<MaintenanceRecommendation[] | null>(null);
   const [recError, setRecError] = useState<string | null>(null);
@@ -347,9 +354,11 @@ export function MaintenanceView() {
               </Button>
             </span>
           </Field>
+          {can("work_orders.manage") && (
           <Button variant={creating ? "secondary" : "default"} onClick={() => setCreating((c) => !c)}>
             <Plus /> New work order
           </Button>
+          )}
         </div>
         {creating && (
           <NewWorkOrder

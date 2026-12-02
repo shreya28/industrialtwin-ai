@@ -16,6 +16,13 @@ from pydantic import TypeAdapter
 
 from app.telemetry.runtime import TelemetryRuntime
 
+
+@pytest.fixture
+def client(db_client: AsyncClient) -> AsyncClient:
+    """Milestone 8: these routes need a signed-in platform administrator."""
+    return db_client
+
+
 STATUS_TOPIC = "industrialtwin/TEST-PLANT/simulator/status"
 _commands: TypeAdapter[SimulatorCommand] = TypeAdapter(SimulatorCommand)
 

@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import Interval, func, literal, literal_column, select
 
+from app.api.access import AccessDep
 from app.api.deps import PaginationDep, SessionDep
 from app.core.config import get_settings
 from app.models import AssetType, MachineReading, MachineState
@@ -38,14 +39,21 @@ METRIC_COLUMNS = (
 @router.get("", response_model=Page[MachineSummary])
 async def list_machines(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
     factory_id: Annotated[str | None, Query(max_length=32)] = None,
+    site_id: uuid.UUID | None = None,
     machine_type: AssetType | None = None,
     state: MachineState | None = None,
 ) -> Page[MachineSummary]:
     """Machines with their current state and latest reading. A machine that has never
     reported is OFFLINE."""
-    rows = await machine_rows(session, factory_id=factory_id, machine_type=machine_type)
+    rows = await machine_rows(
+        session,
+        factory_id=factory_id,
+        machine_type=machine_type,
+        site_ids=access.site_scope(site_id),
+    )
     if state is not None:
         rows = [r for r in rows if r.effective_state is state]
     window = rows[page.offset : page.offset + page.limit]
@@ -58,8 +66,12 @@ async def list_machines(
 
 
 @router.get("/{machine_id}", response_model=MachineDetail)
-async def get_machine(machine_id: uuid.UUID, session: SessionDep) -> MachineDetail:
-    rows = await machine_rows(session, asset_id=machine_id, with_sensors=True)
+async def get_machine(
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep
+) -> MachineDetail:
+    rows = await machine_rows(
+        session, asset_id=machine_id, with_sensors=True, site_ids=access.site_ids
+    )
     if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
     return detail(rows[0])
@@ -73,6 +85,7 @@ def _aware(value: datetime) -> datetime:
 async def get_machine_readings(
     machine_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     start: Annotated[datetime | None, Query(description="Inclusive. Default end - 15 min")] = None,
     end: Annotated[datetime | None, Query(description="Exclusive. Default now")] = None,
     bucket_s: Annotated[
@@ -82,7 +95,7 @@ async def get_machine_readings(
     limit: Annotated[int, Query(ge=1, le=5_000)] = 2_000,
 ) -> MachineReadingSeries:
     """Historical readings, oldest first. Use ``bucket_s`` for long windows (charts)."""
-    rows = await machine_rows(session, asset_id=machine_id)
+    rows = await machine_rows(session, asset_id=machine_id, site_ids=access.site_ids)
     if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
     tag = rows[0].asset.tag
@@ -146,6 +159,7 @@ async def get_machine_readings(
 async def get_machine_events(
     machine_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     hours: Annotated[int, Query(ge=1, le=168, description="How far back to look")] = 24,
     limit: Annotated[int, Query(ge=1, le=200)] = 20,
 ) -> list[MachineEvent]:
@@ -154,7 +168,7 @@ async def get_machine_events(
     An offline period is a gap between consecutive readings longer than the staleness
     threshold (``MACHINE_STALE_AFTER_S``). Rule-based events, not ML anomaly detection.
     """
-    if not await machine_rows(session, asset_id=machine_id):
+    if not await machine_rows(session, asset_id=machine_id, site_ids=access.site_ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
 
     since = datetime.now(UTC) - timedelta(hours=hours)

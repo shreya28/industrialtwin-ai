@@ -101,8 +101,18 @@ docker compose up -d --build
 This starts TimescaleDB, Redis and Mosquitto, applies migrations and registers the 10-machine
 fleet (`api-init`), then starts the API, the simulator and the web app.
 
+Everything except the health check needs a sign-in (milestone 8). Create the first
+organization admin; it asks for a password of at least 12 characters:
+
+```bash
+docker compose exec api python -m app.scripts.create_admin --email you@example.com --name "Your Name"
+```
+
+Then sign in at http://localhost:3000/login and invite everyone else from Settings → Team.
+
 | What | Where |
 |---|---|
+| **Fleet overview** (after sign-in) | http://localhost:3000/fleet |
 | **3D digital twin** | http://localhost:3000/twin |
 | Live monitoring dashboard | http://localhost:3000/monitoring |
 | Simulator control panel | http://localhost:3000/simulator |
@@ -153,6 +163,12 @@ npm run db:migrate
 npm run fleet:register
 ```
 
+Create the first organization admin (it prompts for a password):
+
+```bash
+cd services/api && .venv/bin/python -m app.scripts.create_admin --email you@example.com --name "Your Name"
+```
+
 **4. Run each in its own terminal** — broker first:
 
 ```bash
@@ -171,7 +187,7 @@ npm run dev:sim
 npm run dev:web
 ```
 
-Then open http://localhost:3000/monitoring. If the broker or API restarts, the simulator, API
+Then sign in at http://localhost:3000/login and open http://localhost:3000/monitoring. If the broker or API restarts, the simulator, API
 and dashboard reconnect automatically.
 
 ## The simulator
@@ -320,8 +336,9 @@ where the RL agent does worse than a simple controller, are in
 ## Alerting, incidents and maintenance (milestone 7)
 
 - **Operations** (`/operations`): counts of unresolved critical issues, active alerts by
-  severity, open incidents and pending/overdue work orders; tabs for **Alerts**, **Incidents**,
-  **Machines** (alert/incident/maintenance history per machine), **Team** and the **Audit log**.
+  severity, open incidents and pending/overdue work orders; tabs for **Alerts**, **Incidents**
+  and **Machines** (alert/incident/maintenance history per machine). Team and the audit log
+  moved to Settings in milestone 8.
   Every list filters, searches, sorts and pages on the server.
 - **Alerts** come from the alert engine (every 15 s, or *Evaluate now*): sensor limits via the
   machine state (degraded → info, warning → warning, critical → critical), offline machines
@@ -346,10 +363,8 @@ where the RL agent does worse than a simple controller, are in
   changes, high/critical incidents, work-order assignments and due-date reminders, with unread
   counts and mark-as-read. **In-app only** — the delivery layer has a channel interface for
   email and push, but neither is implemented.
-- **People and the acting user:** Operations → Team holds the people who can be assigned work
-  (operator, technician, engineer, manager). Until authentication exists, the browser sends the
-  person you choose under "Acting as" in an `X-Acting-User` header; it labels changes in the
-  audit log and timelines and selects your notifications. It is **not** access control.
+- **People:** since milestone 8, changes are attributed to the signed-in user and the
+  notification bell shows your own inbox. Team and the audit log moved to Settings (see below).
 
 **Database migration:** milestone 7 adds migration `0007` (users, alerts, incidents, work
 orders, their event histories, notifications and the audit log; existing tables are
@@ -366,6 +381,36 @@ Alert thresholds use the predictive models, which were trained on simulated data
 [services/api/.env.example](services/api/.env.example); Docker Compose reads them from the root
 `.env`). API reference:
 [services/api/README.md](services/api/README.md#operations-api-milestone-7).
+
+## Sites, fleet and access control (milestone 8)
+
+- **Sign-in.** Accounts are created by invitation. An admin or site manager invites someone
+  from Settings → Team and passes on the one-time link; it expires after 72 h, and **no email
+  is sent**. The invitee chooses a password (at least 12 characters) and is signed in.
+  Sessions last 12 h, in an httpOnly cookie.
+- **Roles.** The roles are Organization admin, Site manager, Maintenance engineer, Operator
+  and Viewer. Each person also has the sites they work on. What each role may do, how the API
+  answers (401/403/404/409) and how the live stream is filtered:
+  [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md). The UI hides what your role
+  can't do, but the API enforces it either way.
+- **Sites.** An organization has sites; machines and everything about them belong to a site.
+  Use the header selector to work on one site or all of yours. Settings → Organization & sites
+  creates, edits, archives (read-only, history kept) and restores sites.
+- **Fleet** (`/fleet`) compares sites from recorded data: machines by state, health, failure
+  risk and the riskiest machine, energy (kWh from the power history), utilisation, alerts,
+  incidents and maintenance. Filters: site, machine type, health state and date range.
+  Metrics the platform has no data for (OEE, energy cost) are listed as **unavailable**,
+  never estimated.
+- **Audit log** (Settings → Audit log) covers sign-ins, invitations, role and site changes,
+  configuration, alerts, incidents and maintenance. It is append-only: the database rejects
+  updates and deletes.
+
+**Database migration:** `0008` moves the existing site and people into one organization
+(`default`). Milestone 7 roles become site manager, maintenance engineer or operator, with
+access to every existing site. Those people have no password yet: reissue their invitation from
+Settings → Team. Rebuild `api-init` so Compose applies it: `docker compose up -d --build`.
+Settings: `SESSION_TTL_HOURS`, `INVITATION_TTL_HOURS`, `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_S`,
+`PLATFORM_ORG_SLUG`, `WEB_BASE_URL` (see [services/api/.env.example](services/api/.env.example)).
 
 ## Quality checks
 
@@ -390,18 +435,24 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 5 | Anomaly detection (Isolation Forest, Mahalanobis, autoencoder), known/unseen/uncertain, SHAP, drift (PSI, KS, ADWIN), champion/challenger with gated promotion and rollback | ✅ Done (synthetic data) |
 | 6 | Digital-twin simulation and optimisation: what-if, Simulation Lab, multi-objective optimisation, explained recommendations, RL control vs conventional baselines | ✅ Done (simulation only) |
 | 7 | Intelligent alerting, incidents, predictive maintenance work orders, in-app notifications, audit log | ✅ Done (in-app notifications only) |
-| 8 | Authentication (JWT/RBAC) replacing the asserted acting user; email and mobile push notifications | Planned |
+| 8 | Multi-site fleet management, organizations, sign-in, role- and site-based access control, append-only audit log | ✅ Done (invitation links, no email) |
 | 9 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
 - No credentials are committed; all configuration is via environment variables.
-- **No authentication yet (milestone 8).** The REST write endpoints, the simulator controls and
-  the WebSocket stream are open to anyone who can reach the API, and Mosquitto accepts
-  anonymous clients. This is a local development setup — do not expose it publicly.
-- The `X-Acting-User` header (milestone 7) is asserted by the client and **not verified**:
-  anyone can act as anyone, and anyone can read any person's notifications. It exists only to
-  attribute changes until authentication replaces it.
+- **Sign-in and access control (milestone 8):**
+  - Every route except the health check needs a session. Passwords are scrypt-hashed, and
+    sessions are random tokens stored only as hashes.
+  - Sign-in is throttled. Cookie-authenticated changes from foreign origins are refused.
+  - Access is checked per role and per site on the server, and the WebSocket is filtered per
+    site. Details: [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md).
+  - Set `ENVIRONMENT=production` (or `SESSION_COOKIE_SECURE=true`) behind HTTPS so the cookie
+    is Secure.
+- **Mosquitto still accepts anonymous clients.** Broker ACLs and TLS come with the hardware
+  milestone, so don't expose port 1883 publicly.
+- The sign-in throttle is per API process. Use a single API replica, or add a shared store,
+  before scaling out.
 - Telemetry from unregistered machines is rejected, never auto-registered.
 - `amqtt` is only suggested as a local stand-in broker. It does not keep sessions for anonymous
   clients (so readings published during an API restart are lost, unlike with Mosquitto) and it

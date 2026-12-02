@@ -12,7 +12,6 @@ import {
 import { useCallback, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import { ACTING_USER_EVENT, ACTING_USER_KEY, actingUserId } from "@/lib/api";
 import {
   ops,
   PRIORITY_LABEL,
@@ -96,35 +95,10 @@ export function SimulatedChip({ simulated }: { simulated: boolean }) {
   );
 }
 
-// --- acting user ---------------------------------------------------------------------------
+// --- people -------------------------------------------------------------------------------
 
-/** The user this browser acts as (localStorage, shared across components and tabs). */
-export function useActingUser(): [string | null, (id: string | null) => void] {
-  const [id, setId] = useState<string | null>(null);
-  useEffect(() => {
-    const sync = () => setId(actingUserId());
-    sync();
-    window.addEventListener(ACTING_USER_EVENT, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(ACTING_USER_EVENT, sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
-  const set = useCallback((next: string | null) => {
-    try {
-      if (next) window.localStorage.setItem(ACTING_USER_KEY, next);
-      else window.localStorage.removeItem(ACTING_USER_KEY);
-    } catch {
-      // storage unavailable: the choice lasts until reload
-    }
-    setId(next);
-    window.dispatchEvent(new Event(ACTING_USER_EVENT));
-  }, []);
-  return [id, set];
-}
-
-/** Active users for assignment pickers; `reload` after adding people. */
+/** Active people who can take work (assignee pickers). The API limits the list to people
+ * who share a site with the caller. */
 export function useUsers(): { users: User[]; reload: () => void; error: string | null } {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -132,13 +106,13 @@ export function useUsers(): { users: User[]; reload: () => void; error: string |
   useEffect(() => {
     const controller = new AbortController();
     ops.users
-      .list({ active: true, limit: 100 }, controller.signal)
+      .assignable(controller.signal)
       .then((p) => {
         setUsers(p.items);
         setError(null);
       })
       .catch((e: unknown) => {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Failed to load users");
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Failed to load people");
       });
     return () => controller.abort();
   }, [tick]);
@@ -188,7 +162,7 @@ export function UserSelect({
       <option value="">{placeholder}</option>
       {users.map((u) => (
         <option key={u.id} value={u.id}>
-          {u.name} · {u.role}
+          {u.name} · {u.role_label}
         </option>
       ))}
     </Select>

@@ -4,11 +4,13 @@ with assignment, notes and a full timeline."""
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import ColumnElement, case, or_, select
 
+from app.api.access import Access, AccessDep, check_assignee, scoped_asset, scoped_record
 from app.api.actor import ActorDep, actor_id
-from app.api.deps import PaginationDep, SessionDep, get_or_404, paginate
+from app.api.deps import PaginationDep, SessionDep, paginate
+from app.auth.permissions import Permission
 from app.models import Asset
 from app.models.operations import (
     Alert,
@@ -39,10 +41,9 @@ from app.schemas.operations import (
     NoteBody,
     WorkOrderRef,
 )
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 SEVERITY_ORDER = case(
     {s.value: i for i, s in enumerate(AlertSeverity)}, value=Incident.severity, else_=-1
@@ -58,7 +59,9 @@ SORTS = {
 @router.get("", response_model=Page[IncidentSummary])
 async def list_incidents(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
+    site_id: uuid.UUID | None = None,
     status_: Annotated[list[IncidentStatus] | None, Query(alias="status")] = None,
     severity: Annotated[list[AlertSeverity] | None, Query()] = None,
     open_: Annotated[
@@ -72,7 +75,11 @@ async def list_incidents(
     order: Literal["asc", "desc"] = "desc",
 ) -> Page[IncidentSummary]:
     col = SORTS[sort]
-    stmt = select(Incident).join(Asset, Asset.id == Incident.asset_id)
+    stmt = (
+        select(Incident)
+        .join(Asset, Asset.id == Incident.asset_id)
+        .where(Asset.site_id.in_(access.site_scope(site_id)))
+    )
     if status_:
         stmt = stmt.where(Incident.status.in_(status_))
     if severity:
@@ -145,14 +152,31 @@ async def _detail(session: SessionDep, incident: Incident) -> IncidentDetail:
     )
 
 
+async def _incident(
+    session: SessionDep, access: Access, incident_id: uuid.UUID, permission: Permission | None
+) -> Incident:
+    """An incident on one of the caller's sites (404 otherwise); with a permission, also
+    checks the caller may change it and that the site is not archived."""
+    incident, site_id = await scoped_record(session, access, Incident, incident_id, "Incident")
+    if permission is not None:
+        access.require(permission, site_id)
+        access.require_writable(site_id)
+    return incident
+
+
 @router.post("", response_model=IncidentDetail, status_code=status.HTTP_201_CREATED)
 async def create_incident(
-    body: IncidentCreate, session: SessionDep, actor: ActorDep, runtime: RuntimeDep
+    body: IncidentCreate,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
+    runtime: RuntimeDep,
 ) -> IncidentDetail:
     alerts: list[Alert] = []
     for aid in dict.fromkeys(body.alert_ids):
         alert = await session.get(Alert, aid)
-        if alert is None:
+        asset = await session.get(Asset, alert.asset_id) if alert else None
+        if alert is None or asset is None or asset.site_id not in access.sites:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, f"alert {aid} does not exist"
             )
@@ -171,6 +195,12 @@ async def create_incident(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "alerts belong to a different machine"
         )
+    machine = await scoped_asset(session, access, asset_id)
+    access.require(Permission.INCIDENTS_CREATE, machine.site_id)
+    access.require_writable(machine.site_id)
+    await check_assignee(
+        session, access, body.assignee_id, machine.site_id, Permission.INCIDENTS_ASSIGN
+    )
     incident, notes = await ops.create_incident(
         session,
         runtime.notifier,
@@ -188,15 +218,21 @@ async def create_incident(
 
 
 @router.get("/{incident_id}", response_model=IncidentDetail)
-async def get_incident(incident_id: uuid.UUID, session: SessionDep) -> IncidentDetail:
-    return await _detail(session, await get_or_404(session, Incident, incident_id))
+async def get_incident(
+    incident_id: uuid.UUID, session: SessionDep, access: AccessDep
+) -> IncidentDetail:
+    return await _detail(session, await _incident(session, access, incident_id, None))
 
 
 @router.patch("/{incident_id}", response_model=IncidentDetail)
 async def update_incident(
-    incident_id: uuid.UUID, body: IncidentUpdate, session: SessionDep, actor: ActorDep
+    incident_id: uuid.UUID,
+    body: IncidentUpdate,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
 ) -> IncidentDetail:
-    incident = await get_or_404(session, Incident, incident_id)
+    incident = await _incident(session, access, incident_id, Permission.INCIDENTS_MANAGE)
     if incident.status == IncidentStatus.CLOSED:
         raise HTTPException(status.HTTP_409_CONFLICT, "incident is closed")
     changed: dict[str, Any] = {}
@@ -225,9 +261,10 @@ async def change_incident_status(
     body: IncidentStatusChange,
     session: SessionDep,
     actor: ActorDep,
+    access: AccessDep,
     runtime: RuntimeDep,
 ) -> IncidentDetail:
-    incident = await get_or_404(session, Incident, incident_id)
+    incident = await _incident(session, access, incident_id, Permission.INCIDENTS_MANAGE)
     notes = await ops.change_status(
         session,
         runtime.notifier,
@@ -249,9 +286,17 @@ async def assign_incident(
     body: AssignBody,
     session: SessionDep,
     actor: ActorDep,
+    access: AccessDep,
     runtime: RuntimeDep,
 ) -> IncidentDetail:
-    incident = await get_or_404(session, Incident, incident_id)
+    incident, site_id = await scoped_record(session, access, Incident, incident_id, "Incident")
+    access.require_writable(site_id)
+    if body.assignee_id is None or body.assignee_id != access.user.id:
+        # Unassigning, or assigning someone else, needs the assign permission.
+        access.require(Permission.INCIDENTS_ASSIGN, site_id)
+    else:
+        access.require(Permission.INCIDENTS_MANAGE, site_id)
+    await check_assignee(session, access, body.assignee_id, site_id, Permission.INCIDENTS_ASSIGN)
     notes = await ops.assign(
         session, runtime.notifier, incident, body.assignee_id, actor, body.note
     )
@@ -264,9 +309,9 @@ async def assign_incident(
     "/{incident_id}/notes", response_model=IncidentDetail, status_code=status.HTTP_201_CREATED
 )
 async def add_incident_note(
-    incident_id: uuid.UUID, body: NoteBody, session: SessionDep, actor: ActorDep
+    incident_id: uuid.UUID, body: NoteBody, session: SessionDep, actor: ActorDep, access: AccessDep
 ) -> IncidentDetail:
-    incident = await get_or_404(session, Incident, incident_id)
+    incident = await _incident(session, access, incident_id, Permission.NOTES_ADD)
     if incident.status == IncidentStatus.CLOSED:
         raise HTTPException(status.HTTP_409_CONFLICT, "incident is closed")
     ops.event(session, incident, "note", actor, note=body.note)
@@ -276,12 +321,16 @@ async def add_incident_note(
 
 @router.post("/{incident_id}/alerts/{alert_id}", response_model=IncidentDetail)
 async def link_incident_alert(
-    incident_id: uuid.UUID, alert_id: uuid.UUID, session: SessionDep, actor: ActorDep
+    incident_id: uuid.UUID,
+    alert_id: uuid.UUID,
+    session: SessionDep,
+    actor: ActorDep,
+    access: AccessDep,
 ) -> IncidentDetail:
-    incident = await get_or_404(session, Incident, incident_id)
+    incident = await _incident(session, access, incident_id, Permission.INCIDENTS_MANAGE)
     if incident.status not in OPEN_INCIDENT_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, "incident is not open")
-    alert = await get_or_404(session, Alert, alert_id)
+    alert, _ = await scoped_record(session, access, Alert, alert_id, "Alert")
     if alert.incident_id == incident.id:
         raise HTTPException(status.HTTP_409_CONFLICT, "alert is already linked to this incident")
     await ops.link_alert(session, incident, alert, actor)

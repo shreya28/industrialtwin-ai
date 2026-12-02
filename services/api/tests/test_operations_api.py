@@ -16,12 +16,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from app.db.session import get_sessionmaker
-from app.models import Asset, MachineAnomaly, MachinePrediction, MachineReading
+from app.models import Asset, MachineAnomaly, MachinePrediction, MachineReading, Site
 from app.models.enums import MachineState
-from app.models.operations import Alert, AlertRule, AlertSeverity, AlertStatus
+from app.models.operations import Alert, AlertRule, AlertSeverity, AlertStatus, UserRole
 from app.models.telemetry import MachineStateRecord
 from app.telemetry.runtime import TelemetryRuntime
-from tests.conftest import create
+from tests.conftest import add_user, create
 from tests.telemetry_helpers import register_test_fleet
 
 API = "/api/v1"
@@ -128,15 +128,29 @@ async def add_reading(asset_id: uuid.UUID, *, sim_health: float | None) -> None:
         await s.commit()
 
 
+# Milestone-7 role names, mapped to the milestone-8 roles that replaced them.
+ROLES = {
+    "operator": UserRole.OPERATOR,
+    "technician": UserRole.MAINTENANCE_ENGINEER,
+    "engineer": UserRole.MAINTENANCE_ENGINEER,
+    "manager": UserRole.SITE_MANAGER,
+    "viewer": UserRole.VIEWER,
+}
+_TOKENS: dict[str, str] = {}
+
+
 async def user(c: AsyncClient, name: str, role: str) -> str:
+    """A signed-in member of every site that exists so far."""
+    async with get_sessionmaker()() as s:
+        sites = [str(sid) for sid in await s.scalars(select(Site.id))]
     slug = name.lower().replace(" ", ".")
-    return str(
-        (await create(c, f"{API}/users", name=name, email=f"{slug}@example.com", role=role))["id"]
-    )
+    u = await add_user(ROLES[role], sites=sites, name=name, email=f"{slug}@example.com")
+    _TOKENS[u.id] = u.token
+    return u.id
 
 
 def as_user(uid: str) -> dict[str, str]:
-    return {"X-Acting-User": uid}
+    return {"Authorization": f"Bearer {_TOKENS[uid]}"}
 
 
 async def alerts(c: AsyncClient, **params: Any) -> list[dict[str, Any]]:
@@ -163,6 +177,7 @@ async def test_threshold_alert_dedup_escalation_and_auto_resolve(
     ids = await fleet()
     operator = await user(c, "Asha Operator", "operator")
     technician = await user(c, "Ravi Tech", "technician")
+    viewer = await user(c, "Vik Viewer", "viewer")
     await set_state(ids["PMP-1"], MachineState.WARNING, "vibration_mm_s 3.0 ≥ warning 2.5")
 
     t0 = datetime.now(UTC)
@@ -193,7 +208,8 @@ async def test_threshold_alert_dedup_escalation_and_auto_resolve(
     [a] = await alerts(c)
     assert (a["severity"], a["peak_severity"], a["status"]) == ("critical", "critical", "active")
     assert await unread(c, operator) == 1  # critical escalation notifies responders
-    assert await unread(c, technician) == 0
+    assert await unread(c, technician) == 1  # maintenance engineers respond too (M8)
+    assert await unread(c, viewer) == 0  # viewers only look
 
     # Condition clears: held for the clear-hold, then resolved automatically.
     await set_state(ids["PMP-1"], MachineState.NORMAL)
@@ -394,8 +410,9 @@ async def test_incident_validation_and_assignment(db_client: AsyncClient) -> Non
     unknown = {"title": "Unknown alert", "alert_ids": [str(uuid.uuid4())]}
     assert (await c.post(url, json=unknown)).status_code == 422
     assert (await c.post(url, json={"title": "Extra", "bogus": 1})).status_code == 422
-    resp = await c.post(url, json={"title": "Bad actor"}, headers=as_user(str(uuid.uuid4())))
-    assert resp.status_code == 422 and "X-Acting-User" in resp.json()["detail"]
+    bad = {"Authorization": "Bearer not-a-session"}
+    resp = await c.post(url, json={"title": "Bad actor"}, headers=bad)
+    assert resp.status_code == 401
 
     inc = await create(c, url, asset_id=str(ids["FAN-1"]), title="Belt squeal", severity="warning")
     assert inc["severity"] == "warning" and inc["assignee"] is None
@@ -423,7 +440,7 @@ async def test_maintenance_recommendation_to_completed_work_order(
 ) -> None:
     c = db_client
     ids = await fleet()
-    planner = await user(c, "Priya Planner", "engineer")
+    planner = await user(c, "Priya Planner", "manager")  # assigning others needs a manager
     tech = await user(c, "Kiran Tech", "technician")
     await set_state(ids["PMP-1"], MachineState.NORMAL)
     pred_id = await add_prediction(ids["PMP-1"], degradation=0.45)
@@ -566,15 +583,17 @@ async def test_notification_centre(db_client: AsyncClient) -> None:
     assert await unread(c, alice) == 0
     assert await unread(c, bob) == 1
 
-    assert (await c.get(f"{API}/notifications")).status_code == 400  # who is asking?
+    # The signed-in admin (not a responder) has an empty inbox of their own.
+    assert (await c.get(f"{API}/notifications")).json()["items"] == []
     assert (await c.get(f"{API}/notifications/unread-count")).json() == {
         "unread": 0,
         "channels": ["in_app"],
     }
     [note] = (await c.get(f"{API}/notifications", headers=as_user(bob))).json()["items"]
     assert note["kind"] == "incident_opened" and note["read_at"] is None
-    forbidden = await c.post(f"{API}/notifications/{note['id']}/read", headers=as_user(alice))
-    assert forbidden.status_code == 403
+    # Someone else's notification is indistinguishable from a missing one (M8).
+    hidden = await c.post(f"{API}/notifications/{note['id']}/read", headers=as_user(alice))
+    assert hidden.status_code == 404
     r = await c.post(f"{API}/notifications/{note['id']}/read", headers=as_user(bob))
     assert r.status_code == 200 and r.json()["read_at"]
     assert await unread(c, bob) == 0
@@ -588,26 +607,19 @@ async def test_notification_centre(db_client: AsyncClient) -> None:
 
 
 async def test_users_directory(db_client: AsyncClient) -> None:
+    """Milestone 8 replaced direct user creation with invitations (see test_access.py);
+    the directory, role changes and their audit trail still work as before."""
     c = db_client
+    await fleet()
     uid = await user(c, "Dev Engineer", "engineer")
-    dup = await c.post(
-        f"{API}/users",
-        json={"name": "Other", "email": "dev.engineer@example.com", "role": "operator"},
-    )
-    assert dup.status_code == 409
-    bad = await c.post(f"{API}/users", json={"name": "X Y", "email": "nope", "role": "operator"})
-    assert bad.status_code == 422
-    bad = await c.post(
-        f"{API}/users", json={"name": "X Y", "email": "x@example.com", "role": "admin"}
-    )
-    assert bad.status_code == 422
-    r = await c.patch(f"{API}/users/{uid}", json={"role": "manager"})
-    assert r.json()["role"] == "manager"
+    r = await c.patch(f"{API}/users/{uid}", json={"role": "site_manager"})
+    assert r.status_code == 200 and r.json()["role"] == "site_manager"
     assert (await c.patch(f"{API}/users/{uid}", json={"name": None})).status_code == 422
-    assert (await c.get(f"{API}/users", params={"role": "manager"})).json()["total"] == 1
+    assert (await c.patch(f"{API}/users/{uid}", json={"role": "manager"})).status_code == 422
+    assert (await c.get(f"{API}/users", params={"role": "site_manager"})).json()["total"] == 1
     audit = (await c.get(f"{API}/audit", params={"entity_type": "user"})).json()["items"]
-    assert [a["action"] for a in audit] == ["user.updated", "user.created"]
-    assert audit[0]["changes"]["role"] == ["engineer", "manager"]
+    changed = [a for a in audit if a["action"] == "user.role_changed"]
+    assert changed[0]["changes"]["role"] == ["maintenance_engineer", "site_manager"]
 
 
 async def test_operations_summary_and_machine_history(

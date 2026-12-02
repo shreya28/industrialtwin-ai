@@ -155,7 +155,7 @@ async def create_incident(
     if incident.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH):
         notes += notifier.notify(
             session,
-            await notifier.responders(session),
+            await notifier.responders(session, incident.asset_id),
             kind="incident_opened",
             severity=incident.severity,
             title=f"{label} opened: {title}",

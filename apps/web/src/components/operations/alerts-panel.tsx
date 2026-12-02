@@ -17,6 +17,7 @@ import {
   UserSelect,
   useUsers,
 } from "@/components/operations/shared";
+import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import {
   ALERT_RULES,
@@ -50,6 +51,7 @@ export function useDebounced<T>(value: T, ms = 300): T {
 }
 
 function AlertDetail({ alert, onChanged }: { alert: Alert; onChanged: () => void }) {
+  const { can } = useAuth();
   const { users } = useUsers();
   const { busy, error, run } = useAction();
   const [note, setNote] = useState("");
@@ -135,7 +137,12 @@ function AlertDetail({ alert, onChanged }: { alert: Alert; onChanged: () => void
         )}
       </dl>
 
-      {alert.status !== "resolved" && (
+      {alert.status !== "resolved" && !can("alerts.respond") && (
+        <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">
+          Your role can view alerts but not acknowledge or resolve them.
+        </p>
+      )}
+      {alert.status !== "resolved" && can("alerts.respond") && (
         <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
           <Field label="Note (optional)" className="min-w-48 flex-1">
             <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
@@ -157,11 +164,13 @@ function AlertDetail({ alert, onChanged }: { alert: Alert; onChanged: () => void
         </div>
       )}
 
-      {!alert.incident && alert.status !== "resolved" && (
+      {!alert.incident && alert.status !== "resolved" && can("incidents.create") && (
         <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
-          <Field label="Assign incident to">
-            <UserSelect users={users} value={assignee} onChange={setAssignee} />
-          </Field>
+          {can("incidents.assign") && (
+            <Field label="Assign incident to">
+              <UserSelect users={users} value={assignee} onChange={setAssignee} />
+            </Field>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -170,7 +179,7 @@ function AlertDetail({ alert, onChanged }: { alert: Alert; onChanged: () => void
           >
             Open incident
           </Button>
-          {openIncidents.length > 0 && (
+          {openIncidents.length > 0 && can("incidents.manage") && (
             <>
               <span className="pb-1.5 text-muted-foreground">or</span>
               <Field label="Link to open incident">
@@ -209,6 +218,8 @@ export function AlertsPanel({
   focusId: string | null;
   onChanged: () => void;
 }) {
+  const { can } = useAuth();
+  const canEvaluate = can("platform.control");
   // A deep link to one alert (?alert=id) shows every status so a resolved one is found;
   // the parent remounts this panel when the focused alert changes.
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]["value"]>(
@@ -333,6 +344,7 @@ export function AlertsPanel({
             </Button>
           </span>
         </Field>
+        {canEvaluate && (
         <Button
           variant="outline"
           disabled={evaluate.busy}
@@ -343,6 +355,7 @@ export function AlertsPanel({
         >
           <RefreshCw className={cn(evaluate.busy && "animate-spin")} /> Evaluate now
         </Button>
+        )}
       </div>
       <ErrorNote error={error ?? evaluate.error} />
 

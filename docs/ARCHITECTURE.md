@@ -490,27 +490,94 @@ ml/industrialtwin_ml/twin/
   `notifications` + a `notifications` WebSocket event naming the recipients).
   `NOTIFICATION_CHANNELS` is validated at startup, so a configured `email` fails loudly rather
   than silently doing nothing.
-- **Acting user:** `X-Acting-User` (`app/api/actor.py`) attributes changes and selects whose
-  notifications are read. It is asserted, not authenticated; milestone 8 replaces it with the
-  token's identity without changing the routes.
+- **Acting user:** in milestone 7 an asserted `X-Acting-User` header. Since milestone 8,
+  `ActorDep` (`app/api/actor.py`) is the signed-in user (section 13), and the routes were
+  unchanged apart from their access checks.
 - **History is preserved:** alerts, incidents and work orders `RESTRICT` deleting their
   machine; users are deactivated, never deleted.
-- **Web:** `/operations` (summary, Alerts, Incidents, Machines, Team, Audit log),
-  `/incidents/[id]`, `/maintenance`, `/maintenance/[id]`, a notification bell and "Acting as"
-  selector in the header, and an alerts/incidents/maintenance section on machine pages.
+- **Web:** `/operations` (summary, Alerts, Incidents, Machines), `/incidents/[id]`,
+  `/maintenance`, `/maintenance/[id]`, a notification bell in the header, and an
+  alerts/incidents/maintenance section on machine pages. Since M8, Team and the audit log live
+  in `/settings`.
 
-## 13. Security
+## 13. Organizations, sites and access control (milestone 8)
+
+```
+ organizations ─┬─ sites ─── assets ── sensors, readings, states, predictions, anomalies,
+                │    │                  alerts, incidents, work orders (site via the asset)
+                │    └── site_memberships ── users (role) ── auth_sessions, invitations
+                └─ audit_log (organization + site, filled by trigger; append-only)
+```
+
+- **Tenancy.** An organization owns sites, and everything operational reaches its site through
+  its asset. Users belong to one organization and have one role
+  (`app/auth/permissions.py`: role → permissions; organization-wide vs per-site permissions;
+  the ranks used for "manage only lower roles"). Memberships list the sites a non-admin may
+  act on; organization admins reach all sites of their organization.
+- **Sessions** (`app/auth/service.py`):
+  - `secrets.token_urlsafe(32)`, stored as SHA-256 in `auth_sessions` with expiry, last-seen
+    time and revocation.
+  - Sent as the `itw_session` httpOnly SameSite=Lax cookie (Secure outside development), or
+    as `Authorization: Bearer` for scripts. The token is returned in the body only when
+    `issue_token` is set.
+  - Passwords use `hashlib.scrypt` with per-user salts, constant-time comparison, and a dummy
+    hash for unknown emails.
+  - A per-email failure throttle answers 429.
+  - Invitations are one-time tokens stored as hashes; issuing a new one revokes the old.
+- **Request access** (`app/api/access.py`). `current_access` resolves the session into an
+  `Access` holding the user, organization, reachable sites and whether this is the platform
+  organization. It also refuses a cookie-authenticated unsafe method from a foreign `Origin`.
+  Routes then use:
+  - `access.require(permission, site_id)` → 403;
+  - `access.site_filter(column)` / `site_scope()` for lists, applied before paging;
+  - `scoped_asset()` / `scoped_record()` / `access.require_site()`, which answer 404 for
+    records and sites the caller can't reach, so existence never leaks;
+  - `access.require_writable()` → 409 for archived sites.
+- **Platform controls.** The simulator, model registry and forced evaluation/prediction runs
+  are deployment-wide, so `platform.control` holds only for admins of the platform
+  organization (`PLATFORM_ORG_SLUG`).
+- **Real time** (`app/telemetry/hub.py`, `routes/live.py`):
+  - Each subscriber has an event filter; `publish` encodes per filtered subscriber, and an
+    event is withheld if the filter fails.
+  - `SiteView` maps factory codes and asset ids to the caller's non-archived sites.
+  - `alerts` and `notifications` events carry no payload beyond "refetch", and only reach
+    recipients.
+  - The socket re-checks its session every 15 s and closes with 1008.
+- **Notifications** go to active members of the alert's site in the same organization.
+  Responders are operators, maintenance engineers and site managers; technicians are
+  maintenance engineers.
+- **Fleet overview** (`routes/fleet.py`):
+  - one query per concern over the caller's sites: machine states, the latest prediction per
+    machine (`DISTINCT ON`), and energy and utilisation from per-minute average power (kWh =
+    Σ avg kW / 60);
+  - also alert, incident and work-order counts within the range;
+  - metrics without source data are returned in `unavailable` with a reason.
+- **Audit** (`app/operations/audit.py`): every write adds a row in the same transaction.
+  Triggers fill the site and organization from the entity when the writer didn't, and reject
+  `UPDATE`/`DELETE`, so the log is append-only even against direct SQL.
+- **Web** (`apps/web/src/components/auth/`):
+  - `AuthProvider` loads `/auth/me`, redirects to `/login?next=` on 401 or a 1008 close, and
+    keeps the header's site choice. The choice is added as `site_id` to scoped GETs (see
+    `scopedPath` in `lib/api.ts`), and `SiteScoped` remounts views when it changes.
+  - `can()` mirrors the server's rules for display only.
+  - `RequirePermission` / `AccessDenied` show what is missing.
+- **Migration 0008** keeps all data: one `default` organization, M7 roles mapped, existing
+  users given every existing site, audit rows attributed. Tests run upgrade → downgrade →
+  upgrade.
+
+## 14. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
-- **No authentication yet (M8):** REST write endpoints, simulator control and the WebSocket
-  stream are open to anyone who can reach the API; Mosquitto accepts anonymous clients. Local
-  development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
-  file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
-- The M7 `X-Acting-User` header is not verified: anyone can act as, or read the notifications
-  of, any person in the directory.
+- Since M8, every route except health needs a session, and access is enforced per role and
+  site on the server and on the WebSocket (section 13,
+  [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md)).
+- Mosquitto still accepts anonymous clients. Before any shared deployment it needs a password
+  file and ACLs (devices may only publish to their own telemetry topic), plus TLS on 8883.
+- The sign-in throttle and the live hub are per process: scaling the API out needs a shared
+  store.
 
-## 14. Roadmap
+## 15. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -522,5 +589,6 @@ ml/industrialtwin_ml/twin/
 | 5 — Anomaly intelligence | ✅ Load-conditioned multivariate detection (IF, MCD, autoencoder), known/unseen/uncertain, SHAP, drift (PSI/KS/ADWIN), registry with gated promotion and rollback, Anomalies page + machine/twin integration (synthetic data) |
 | 6 — Simulation & optimisation | ✅ What-if simulation on the twin, Simulation Lab, multi-objective optimisation, explained recommendations, RL control (PPO) vs conventional baselines; simulation only, physical control disabled |
 | 7 — Alerting & maintenance workflows | ✅ Alert engine (dedup, escalation, auto-resolve), incidents, predictive maintenance work orders, in-app notifications, audit log, Operations/Maintenance pages |
-| 8 — Auth + external notifications | JWT/RBAC replacing `X-Acting-User`, broker ACLs, email and mobile push channels |
+| 8 — Fleet + access control | ✅ Organizations and sites, fleet overview, invitations and sessions, role- and site-based access on REST and WebSocket, append-only audit log, Settings |
+| Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
 | 9 — Hardware | ESP32/gateway publisher on the same MQTT contract |

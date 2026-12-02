@@ -4,8 +4,9 @@ their background tasks to the FastAPI lifespan."""
 import asyncio
 import contextlib
 import logging
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
 from industrialtwin_common.mqtt import MqttService, MqttSettings
 from industrialtwin_common.topics import (
     ROOT,
@@ -136,3 +137,6 @@ class TelemetryRuntime:
 def get_runtime(request: Request) -> TelemetryRuntime:
     runtime: TelemetryRuntime = request.app.state.telemetry
     return runtime
+
+
+RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]

@@ -5,11 +5,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import case, or_, select
 
+from app.api.access import AccessDep, check_assignee, scoped_record
 from app.api.actor import ActorDep, actor_id
-from app.api.deps import PaginationDep, SessionDep, get_or_404, paginate
+from app.api.deps import PaginationDep, SessionDep, paginate
+from app.auth.permissions import Permission
 from app.models import Asset
 from app.models.operations import (
     Alert,
@@ -25,10 +27,9 @@ from app.operations.lifecycle import OPEN_INCIDENT_STATUSES
 from app.operations.views import alert_views, incident_summaries
 from app.schemas.common import Page
 from app.schemas.operations import AlertAction, AlertRead, AlertToIncident, IncidentSummary
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 SEVERITY_ORDER = case(
     {s.value: i for i, s in enumerate(AlertSeverity)}, value=Alert.severity, else_=-1
@@ -43,7 +44,9 @@ SORTS = {
 @router.get("", response_model=Page[AlertRead])
 async def list_alerts(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
+    site_id: uuid.UUID | None = None,
     status_: Annotated[list[AlertStatus] | None, Query(alias="status")] = None,
     severity: Annotated[list[AlertSeverity] | None, Query()] = None,
     rule: AlertRule | None = None,
@@ -54,7 +57,11 @@ async def list_alerts(
     order: Literal["asc", "desc"] = "desc",
 ) -> Page[AlertRead]:
     col = SORTS[sort]
-    stmt = select(Alert).join(Asset, Asset.id == Alert.asset_id)
+    stmt = (
+        select(Alert)
+        .join(Asset, Asset.id == Alert.asset_id)
+        .where(Asset.site_id.in_(access.site_scope(site_id)))
+    )
     if status_:
         stmt = stmt.where(Alert.status.in_(status_))
     if severity:
@@ -80,8 +87,10 @@ async def list_alerts(
 
 
 @router.post("/evaluate", response_model=dict[str, int])
-async def evaluate_now(runtime: RuntimeDep) -> dict[str, int]:
-    """Run the alert engine once now (it also runs on a timer)."""
+async def evaluate_now(runtime: RuntimeDep, access: AccessDep) -> dict[str, int]:
+    """Run the alert engine once now (it also runs on a timer). It evaluates every machine
+    of the deployment, so only platform admins may force it."""
+    access.require(Permission.PLATFORM_CONTROL)
     changes = await runtime.alerts.evaluate()
     return {
         "created": len(changes.created),
@@ -91,16 +100,18 @@ async def evaluate_now(runtime: RuntimeDep) -> dict[str, int]:
 
 
 @router.get("/{alert_id}", response_model=AlertRead)
-async def get_alert(alert_id: uuid.UUID, session: SessionDep) -> AlertRead:
-    alert = await get_or_404(session, Alert, alert_id)
+async def get_alert(alert_id: uuid.UUID, session: SessionDep, access: AccessDep) -> AlertRead:
+    alert, _ = await scoped_record(session, access, Alert, alert_id, "Alert")
     return (await alert_views(session, [alert]))[0]
 
 
 @router.post("/{alert_id}/acknowledge", response_model=AlertRead)
 async def acknowledge_alert(
-    alert_id: uuid.UUID, body: AlertAction, session: SessionDep, actor: ActorDep
+    alert_id: uuid.UUID, body: AlertAction, session: SessionDep, actor: ActorDep, access: AccessDep
 ) -> AlertRead:
-    alert = await get_or_404(session, Alert, alert_id)
+    alert, site_id = await scoped_record(session, access, Alert, alert_id, "Alert")
+    access.require(Permission.ALERTS_RESPOND, site_id)
+    access.require_writable(site_id)
     if alert.status != AlertStatus.ACTIVE:
         raise HTTPException(status.HTTP_409_CONFLICT, f"alert is {alert.status.value}")
     alert.status = AlertStatus.ACKNOWLEDGED
@@ -121,11 +132,13 @@ async def acknowledge_alert(
 
 @router.post("/{alert_id}/resolve", response_model=AlertRead)
 async def resolve_alert(
-    alert_id: uuid.UUID, body: AlertAction, session: SessionDep, actor: ActorDep
+    alert_id: uuid.UUID, body: AlertAction, session: SessionDep, actor: ActorDep, access: AccessDep
 ) -> AlertRead:
     """Resolve by hand (e.g. a known false alarm). If the condition is still present the
     engine raises a new alert on its next evaluation."""
-    alert = await get_or_404(session, Alert, alert_id)
+    alert, site_id = await scoped_record(session, access, Alert, alert_id, "Alert")
+    access.require(Permission.ALERTS_RESPOND, site_id)
+    access.require_writable(site_id)
     if alert.status == AlertStatus.RESOLVED:
         raise HTTPException(status.HTTP_409_CONFLICT, "alert is already resolved")
     old = alert.status
@@ -154,19 +167,32 @@ async def alert_to_incident(
     body: AlertToIncident,
     session: SessionDep,
     actor: ActorDep,
+    access: AccessDep,
     runtime: RuntimeDep,
 ) -> IncidentSummary:
     """Open an incident for this alert, or link it to an existing open incident."""
-    alert = await get_or_404(session, Alert, alert_id)
+    alert, site_id = await scoped_record(session, access, Alert, alert_id, "Alert")
+    access.require_writable(site_id)
     if alert.incident_id is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "alert is already linked to an incident")
     if body.incident_id is not None:
-        incident = await get_or_404(session, Incident, body.incident_id)
+        access.require(Permission.INCIDENTS_MANAGE, site_id)
+        incident, incident_site = await scoped_record(
+            session, access, Incident, body.incident_id, "Incident"
+        )
+        if incident_site != site_id:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "incident is on another site"
+            )
         if incident.status not in OPEN_INCIDENT_STATUSES:
             raise HTTPException(status.HTTP_409_CONFLICT, "incident is not open")
         await link_alert(session, incident, alert, actor)
         notes: list[Notification] = []
     else:
+        access.require(Permission.INCIDENTS_CREATE, site_id)
+        await check_assignee(
+            session, access, body.assignee_id, site_id, Permission.INCIDENTS_ASSIGN
+        )
         incident, notes = await create_incident(
             session,
             runtime.notifier,

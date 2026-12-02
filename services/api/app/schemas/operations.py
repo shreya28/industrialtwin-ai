@@ -15,7 +15,7 @@ from app.models.operations import (
     WorkOrderPriority,
     WorkOrderStatus,
 )
-from app.schemas.common import Name, PatchModel
+from app.schemas.common import PatchModel
 
 
 def _strip(value: object) -> object:
@@ -57,20 +57,6 @@ class UserRef(BaseModel):
     id: uuid.UUID
     name: str
     role: UserRole
-
-
-class UserCreate(Strict):
-    name: Name
-    email: Email
-    role: UserRole
-
-
-class UserUpdate(PatchModel):
-    required_fields: ClassVar[frozenset[str]] = frozenset({"name", "email", "role", "active"})
-    name: Name | None = None
-    email: Email | None = None
-    role: UserRole | None = None
-    active: bool | None = None
 
 
 class UserRead(BaseModel):
@@ -339,6 +325,9 @@ class AuditRead(BaseModel):
     entity_type: str
     entity_id: uuid.UUID
     changes: dict[str, Any]
+    organization_id: uuid.UUID | None = None
+    site_id: uuid.UUID | None = None
+    site_code: str | None = None
 
 
 # --- operations overview -----------------------------------------------------------------

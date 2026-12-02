@@ -1,7 +1,8 @@
 // Milestone 7: alerts, incidents, maintenance work orders, notifications.
 // Types mirror services/api/app/schemas/operations.py.
 
-import { request, type Page } from "@/lib/api";
+import { getSiteScope, request, type Page } from "@/lib/api";
+import type { Member, Role } from "@/lib/auth";
 
 export const SEVERITIES = ["info", "warning", "high", "critical"] as const;
 export type Severity = (typeof SEVERITIES)[number];
@@ -27,16 +28,9 @@ export const WORK_ORDER_STATUSES = [
 export type WorkOrderStatus = (typeof WORK_ORDER_STATUSES)[number];
 export const PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 export type Priority = (typeof PRIORITIES)[number];
-export const ROLES = ["operator", "technician", "engineer", "manager"] as const;
-export type Role = (typeof ROLES)[number];
-
 export type UserRef = { id: string; name: string; role: Role };
-export type User = UserRef & {
-  email: string;
-  active: boolean;
-  created_at: string;
-  updated_at: string;
-};
+/** A person in the organization (GET /users, milestone 8). */
+export type User = Member;
 export type IncidentRef = { id: string; number: number; status: IncidentStatus };
 
 export type Alert = {
@@ -268,11 +262,12 @@ export const ops = {
     get<Page<TimelineItem>>(`/operations/machines/${enc(machineId)}/timeline${query(params)}`, signal),
 
   users: {
-    list: (params: Params, signal?: AbortSignal) =>
-      get<Page<User>>(`/users${query(params)}`, signal),
-    create: (body: { name: string; email: string; role: Role }) => send<User>("POST", "/users", body),
-    update: (id: string, body: Partial<Pick<User, "name" | "email" | "role" | "active">>) =>
-      send<User>("PATCH", `/users/${enc(id)}`, body),
+    /** People who can take work on the selected site (assignee pickers). */
+    assignable: (signal?: AbortSignal) =>
+      get<Page<User>>(
+        `/users${query({ assignable: true, status: "active", limit: 200, site_id: getSiteScope() })}`,
+        signal,
+      ),
   },
 
   alerts: {
@@ -405,13 +400,6 @@ export const PRIORITY_LABEL: Record<Priority, string> = {
   medium: "Medium",
   high: "High",
   urgent: "Urgent",
-};
-
-export const ROLE_LABEL: Record<Role, string> = {
-  operator: "Operator",
-  technician: "Technician",
-  engineer: "Engineer",
-  manager: "Manager",
 };
 
 /** Next statuses the API accepts (mirrors app/operations/lifecycle.py). */

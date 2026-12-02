@@ -1,10 +1,11 @@
 "use client";
 
-import { Bell, CheckCheck, UserRound } from "lucide-react";
+import { Bell, CheckCheck } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { SeverityBadge, useActingUser, useUsers } from "@/components/operations/shared";
+import { useAuth } from "@/components/auth/auth-provider";
+import { SeverityBadge } from "@/components/operations/shared";
 import { Button } from "@/components/ui/button";
 import { useLiveStream, type LiveEvent } from "@/lib/live";
 import { formatDate, ops, type Notification } from "@/lib/operations";
@@ -12,43 +13,9 @@ import { cn } from "@/lib/utils";
 
 const POLL_MS = 30_000;
 
-/**
- * Who the browser acts as. There is no sign-in yet (milestone 8): the choice attributes
- * changes and picks whose notifications are shown, and is not access control.
- */
-function ActingAs() {
-  const [actor, setActor] = useActingUser();
-  const { users } = useUsers();
-  // A deactivated or deleted user would make every request fail with 422: drop it.
-  useEffect(() => {
-    if (actor && users.length > 0 && !users.some((u) => u.id === actor)) setActor(null);
-  }, [actor, users, setActor]);
-  return (
-    <label
-      className="hidden items-center gap-1.5 text-[11px] text-muted-foreground lg:flex"
-      title="Not signed in: this only labels your actions and selects your notifications"
-    >
-      <UserRound className="size-3.5" aria-hidden />
-      <span className="sr-only">Acting as</span>
-      <select
-        aria-label="Acting as (not authenticated)"
-        className="h-7 max-w-40 rounded-md border border-input bg-background/60 px-1.5 text-xs text-foreground"
-        value={actor ?? ""}
-        onChange={(e) => setActor(e.target.value || null)}
-      >
-        <option value="">Acting as: nobody</option>
-        {users.map((u) => (
-          <option key={u.id} value={u.id}>
-            {u.name} ({u.role})
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
 function NotificationBell() {
-  const [actor] = useActingUser();
+  const { me } = useAuth();
+  const actor = me?.user.id ?? null;
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Notification[] | null>(null);
@@ -80,11 +47,10 @@ function NotificationBell() {
   useLiveStream(
     useCallback(
       (event: LiveEvent) => {
-        if (event.type === "notifications" && actor && event.recipients.includes(actor)) {
-          void refresh();
-        }
+        // The server only sends this to the people whose inbox changed.
+        if (event.type === "notifications") void refresh();
       },
-      [actor, refresh],
+      [refresh],
     ),
   );
 
@@ -149,12 +115,6 @@ function NotificationBell() {
             )}
           </div>
           <div className="max-h-96 overflow-y-auto">
-            {!actor && (
-              <p className="p-3 text-xs text-muted-foreground">
-                Choose who you are acting as (top bar, or Operations → Team) to see your
-                notifications.
-              </p>
-            )}
             {error && <p className="p-3 text-xs text-destructive">{error}</p>}
             {actor && shownItems?.length === 0 && (
               <p className="p-3 text-xs text-muted-foreground">No notifications yet.</p>
@@ -211,10 +171,5 @@ function NotificationBell() {
 }
 
 export function OpsHeaderControls() {
-  return (
-    <>
-      <ActingAs />
-      <NotificationBell />
-    </>
-  );
+  return <NotificationBell />;
 }

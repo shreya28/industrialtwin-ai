@@ -23,7 +23,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_sessionmaker
-from app.models import Asset, MachineAnomaly, MachinePrediction, MachineReading, MachineStateRecord
+from app.models import (
+    Asset,
+    MachineAnomaly,
+    MachinePrediction,
+    MachineReading,
+    MachineStateRecord,
+    Site,
+)
 from app.models.operations import (
     SEVERITY_RANK,
     Alert,
@@ -152,6 +159,8 @@ async def load_facts(
             MachineStateRecord.reasons,
         )
         .join(MachineStateRecord, MachineStateRecord.asset_id == Asset.id)
+        .join(Site, Site.id == Asset.site_id)
+        .where(Site.archived_at.is_(None))  # archived sites raise no new alerts
         .order_by(Asset.tag)
     )
     machines_raw = list(rows)
@@ -288,13 +297,12 @@ class AlertEngine:
         changes = reconcile(conditions, open_alerts, now, self.clear_hold)
         tags = {m.asset_id: m.tag for m in machines}
         notes: list[Notification] = []
-        responders: list[uuid.UUID] | None = None
+        responders: dict[uuid.UUID, list[uuid.UUID]] = {}
 
         async def critical(alert: Alert, what: str) -> None:
-            nonlocal responders
-            if responders is None:
-                responders = await self.notifier.responders(session)
-            recipients: list[uuid.UUID | None] = list(responders)
+            if alert.asset_id not in responders:
+                responders[alert.asset_id] = await self.notifier.responders(session, alert.asset_id)
+            recipients: list[uuid.UUID | None] = list(responders[alert.asset_id])
             if alert.incident_id is not None:
                 inc = await session.get(Incident, alert.incident_id)
                 recipients.append(inc.assignee_id if inc else None)
@@ -374,14 +382,14 @@ class AlertEngine:
             )
         )
         notes: list[Notification] = []
-        technicians: list[uuid.UUID] | None = None
+        technicians: dict[uuid.UUID, list[uuid.UUID]] = {}
         for wo in due:
             if wo.assignee_id is not None:
                 recipients: list[uuid.UUID | None] = [wo.assignee_id]
             else:
-                if technicians is None:
-                    technicians = await self.notifier.technicians(session)
-                recipients = list(technicians)
+                if wo.asset_id not in technicians:
+                    technicians[wo.asset_id] = await self.notifier.technicians(session, wo.asset_id)
+                recipients = list(technicians[wo.asset_id])
             assert wo.due_at is not None
             overdue = wo.due_at <= now
             notes += self.notifier.notify(

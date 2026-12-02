@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { RequirePermission } from "@/components/auth/access";
 import { OptimizePanel } from "@/components/simulation/optimize-panel";
 import { RlPanel } from "@/components/simulation/rl-panel";
 import { SavedRuns } from "@/components/simulation/saved-runs";
@@ -152,12 +153,20 @@ export function SimulationLab() {
         <div role="tabpanel">
           {/* Keyed by machine so controls reset to the new machine's operating point. */}
           {tab === "what-if" && (
-            <WhatIfPanel key={params.machine_id} params={params} onSaved={() => setSaved((n) => n + 1)} />
+            <RequirePermission permission="simulations.run">
+              <WhatIfPanel key={params.machine_id} params={params} onSaved={() => setSaved((n) => n + 1)} />
+            </RequirePermission>
           )}
           {tab === "optimize" && (
-            <OptimizePanel key={params.machine_id} params={params} onSaved={() => setSaved((n) => n + 1)} />
+            <RequirePermission permission="simulations.run">
+              <OptimizePanel key={params.machine_id} params={params} onSaved={() => setSaved((n) => n + 1)} />
+            </RequirePermission>
           )}
-          {tab === "rl" && <RlPanel key={params.machine_id} params={params} />}
+          {tab === "rl" && (
+            <RequirePermission permission="simulations.run">
+              <RlPanel key={params.machine_id} params={params} />
+            </RequirePermission>
+          )}
           {tab === "runs" && <SavedRuns machineId={params.machine_id} refresh={saved} />}
         </div>
       )}

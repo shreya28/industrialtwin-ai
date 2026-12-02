@@ -464,3 +464,164 @@ sent in an `X-Acting-User` header that is asserted, not verified (milestone 8 re
 - Alert thresholds for wear, RUL and failure risk rest on models trained on simulated data.
 - The engine runs inside the API process; with several API replicas each would evaluate
   (the unique index keeps that safe, but it is wasted work).
+
+## Milestone 8 — Multi-site fleet management and role-based access control ✅
+
+Builds on milestone 7. Sign-in sessions replace the asserted `X-Acting-User` header (removed).
+Everything else is kept: the existing site, machines, telemetry, alerts, incidents, work orders
+and audit history move into one organization through migration `0008`. Full rules:
+[ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md).
+
+### Organizations and sites
+- [x] `organizations` own sites; machines, sensors, alerts, incidents, work orders,
+  notifications and audit records belong to a site through their machine.
+- [x] Site create, edit, view, archive and restore, plus delete for a site with no machines.
+  Archived sites are read-only (409 on changes) and leave the live stream, but their history
+  stays visible.
+- [x] Site selector in the header. Every site-scoped list and dashboard follows it, and the
+  choice is remembered per browser.
+- [x] **Fleet overview** (`/fleet`, `GET /fleet/overview`), all from recorded data:
+  - totals, machines by state, active and critical alerts, open incidents, pending and
+    overdue work orders;
+  - per site: mean and lowest health, highest failure risk and the riskiest machine;
+  - energy (kWh, integrated from the 1-minute power history), utilisation, telemetry
+    coverage, and alerts, incidents and completed work orders within the range;
+  - a risk ranking;
+  - filters for site, machine type, health state, date range (24 h default, at most 31 days)
+    and archived sites.
+- [x] **Not invented:** OEE and energy cost are listed as *unavailable*, with the reason
+  (no production counts or quality data; no tariff). Every site says whether its data is
+  simulated.
+
+### People and access
+- [x] Five roles: Organization admin, Site manager, Maintenance engineer, Operator and
+  Viewer. Each user also has site memberships.
+- [x] Invitations by one-time link (72 h, single use; reissue invalidates the old link),
+  activation on acceptance, deactivation that ends sessions at once, and reactivation. People
+  are never deleted.
+- [x] Sessions:
+  - 256-bit opaque tokens, stored as SHA-256 hashes;
+  - an httpOnly SameSite=Lax cookie for the browser, or `Authorization: Bearer` for scripts;
+  - 12 h lifetime, revoked on sign-out, password change and deactivation.
+- [x] Passwords: scrypt hashes, at least 12 characters. Sign-in is throttled per email (429),
+  and cookie-authenticated changes are checked against `Origin`.
+- [x] Every route checks the session (401), the permission (403) and the site.
+  - Records on other sites or in other organizations answer 404, and lists are filtered before
+    paging.
+  - Simulator control, the model registry and forced alert or prediction runs need
+    `platform.control` (admins of the platform organization only).
+- [x] WebSocket:
+  - authenticated by cookie (same `Origin` only) or Bearer;
+  - every event is filtered to the caller's sites (notification signals go only to their
+    recipients);
+  - the session is re-checked every 15 s, and the socket closes with 1008 when it ends.
+- [x] Notifications go only to active people on the alert's site.
+- [x] `python -m app.scripts.create_admin` creates the first organization admin (password
+  from `ITW_ADMIN_PASSWORD` or a prompt, never on the command line).
+
+### Audit
+- [x] Recorded:
+  - sign-ins and failed sign-ins;
+  - invitations (sent, reissued, revoked, accepted);
+  - role, site, name and active changes;
+  - organization and site changes;
+  - machine and sensor configuration;
+  - alert, incident and work-order changes.
+- [x] Each record has the actor, action, resource, site, organization, time and changed fields.
+- [x] **Append-only:** a trigger rejects `UPDATE` and `DELETE` on `audit_log` (tested).
+- [x] Settings → Audit log: search, action group, site and date filters, server-side paging.
+
+### Web
+- [x] Sign-in page, invitation acceptance page and a session check on every other page. A 401
+  or a WebSocket close with 1008 returns to sign-in with `next` (in-app paths only).
+- [x] Settings, with tabs for:
+  - Organization & sites;
+  - Team (invite, copy link, edit role and sites, reissue, deactivate, reactivate);
+  - Roles & permissions (the server's table);
+  - Audit log;
+  - My account (password change).
+- [x] The user menu shows the user's role, organization, sites and permission count.
+- [x] Actions a role can't take are hidden or replaced by a short note. Whole pages show an
+  access-denied panel naming the missing permission, the user's role and where to see the
+  role table.
+- [x] The Operations page lost its Team and Audit tabs, which moved to Settings; old links
+  redirect.
+
+### Migration `0008`
+- Adds `organizations`, `site_memberships`, `auth_sessions` and `invitations`, and gives
+  sites, users and the audit log an organization.
+- Existing data:
+  - The current site and users move into one organization, `default`.
+  - Milestone 7 roles map to new ones: manager → site manager; engineer and technician →
+    maintenance engineer; operator → operator. Those users keep access to every existing site.
+  - Existing users have no password. An admin reissues their invitation from Settings → Team
+    before they can sign in.
+  - Audit rows get their organization, plus their site where the entity is on a machine.
+- Upgrade → downgrade → upgrade is exercised by the test suite. It was also applied to the
+  local Docker database with data in it (backed up first): 12 alerts, 1 incident, 1 work
+  order and 33 audit rows were all kept and attributed.
+
+### Tests
+- API: **168 passed, 1 skipped** (the TimescaleDB-only hypertable test), up from 132.
+  - `test_access.py` (30): 401 on every protected route, login, cookie flags, CSRF, Bearer
+    tokens, throttling, password change, the invitation lifecycle, site manager limits,
+    deactivation ending sessions, the full role matrix, site and organization isolation
+    (404s, filtered lists and totals), platform controls, archived sites, the append-only
+    audit log and its filters, and fleet overview figures.
+  - `test_live_ws.py` (8): unauthenticated and invalid tokens, foreign origin, per-site
+    filtering, nothing for another organization, a revoked session disconnecting, and
+    filter unit tests.
+  - Milestone 7 tests were updated to sign in, and now check that a viewer is refused and
+    that another person's notification is a 404.
+  - Ruff, ruff format and mypy `--strict` are clean.
+- Web: **65 Vitest tests passed** (8 new: permission checks, grantable roles, safe `next`
+  redirects, site scoping of requests). `tsc`, ESLint and `next build` are clean.
+- ML: 113 passed (unchanged). Common: 20 passed. Simulator: 75 passed.
+- `scripts/e2e_smoke.sh` now:
+  - checks that the API refuses anonymous requests;
+  - creates a run-specific admin, signs in and invites a site manager, a maintenance
+    engineer and a viewer through real invitation links;
+  - checks that the viewer is refused (403);
+  - runs the milestone 7 workflow as those people;
+  - checks the fleet overview and that the invitation is in the audit log.
+  - Locally it passed against the running stack with the model-training steps left out,
+    because they need a fresh stack. CI runs it in full.
+
+### Live verification (Docker stack, simulated telemetry)
+- After the rebuild, migration 0008 applied over the existing data. `create_admin` created the
+  first admin.
+- Through the API:
+  - anonymous `/auth/me` returned 401;
+  - sign-in set an `HttpOnly; SameSite=lax` cookie;
+  - the fleet overview showed 10 machines, mean health 91.2 %, 1003.8 kWh over 24 h at
+    68.9 % utilisation, and OEE and energy cost as unavailable;
+  - an invitation was created, and `user.invited` appeared in the audit log.
+- In the browser:
+  - the invitation link opened "Join Default organization" as Viewer, and accepting it
+    signed the viewer in;
+  - `/fleet` rendered real figures;
+  - `/simulator` showed the access-denied panel;
+  - Settings → Team was read-only;
+  - live monitoring streamed all 10 machines over the authenticated WebSocket.
+- Found and fixed:
+  - `next build` failed: the session check reads the URL, so the root layout now wraps it
+    in `<Suspense>`.
+  - The smoke test had a maintenance engineer assign an incident to someone else. The API
+    rightly refused (403), so a site manager does it now.
+  - Accepting an invitation could not return a token for scripts; it now takes
+    `issue_token`, like sign-in.
+
+### Known limitations
+- No email delivery: invitation links are shown once to the inviter, who passes them on.
+- No forgotten-password flow: people change their password while signed in (Settings → My
+  account), and an invitation can't be reissued to someone who has already signed up. No SSO
+  or MFA.
+- The sign-in throttle and the live-event hub are in-process. With several API replicas, each
+  keeps its own counts, so a shared store (Redis) is needed before scaling out.
+- There is one simulator and one model registry per deployment, which is why only the
+  platform organization controls them. Additional organizations can be created only with
+  `create_admin --org`.
+- OEE and energy cost are not computed (no production, quality or tariff data). The
+  dashboard's ingest counters are deployment-wide, not per site.
+- Mosquitto still accepts anonymous clients. Broker ACLs and TLS remain for the hardware
+  milestone.

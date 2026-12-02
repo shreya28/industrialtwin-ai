@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { useDebounced } from "@/components/operations/alerts-panel";
 import {
   ErrorNote,
@@ -117,6 +118,7 @@ function NewIncident({ onDone }: { onDone: () => void }) {
 }
 
 export function IncidentsPanel({ refreshKey, onChanged }: { refreshKey: number; onChanged: () => void }) {
+  const { can } = useAuth();
   const [state, setState] = useState("open");
   const [severity, setSeverity] = useState("");
   const [search, setSearch] = useState("");
@@ -215,9 +217,11 @@ export function IncidentsPanel({ refreshKey, onChanged }: { refreshKey: number; 
             </Button>
           </span>
         </Field>
-        <Button variant={creating ? "secondary" : "default"} onClick={() => setCreating((c) => !c)}>
-          <Plus /> New incident
-        </Button>
+        {can("incidents.create") && (
+          <Button variant={creating ? "secondary" : "default"} onClick={() => setCreating((c) => !c)}>
+            <Plus /> New incident
+          </Button>
+        )}
       </div>
       {creating && (
         <NewIncident

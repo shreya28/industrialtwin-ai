@@ -15,6 +15,7 @@ cp .env.example .env          # then edit values
 | `.venv/bin/alembic check` | Fail if models and migrations have drifted |
 | `.venv/bin/python -m app.scripts.seed` | Load **sample** config data (demo site, pump, motor, 7 sensors); idempotent |
 | `.venv/bin/python -m app.scripts.register_fleet ../simulator/fleet.json` | Register the simulated fleet (site, 10 machines, limit sensors); idempotent |
+| `.venv/bin/python -m app.scripts.create_admin --email … --name …` | Create an organization admin (password from `ITW_ADMIN_PASSWORD` or a prompt; `--org slug --org-name …` for a new organization) |
 | `TEST_DATABASE_URL=... .venv/bin/pytest` | Full test suite (see below) |
 | `.venv/bin/ruff check . && .venv/bin/ruff format --check .` | Lint + format |
 | `.venv/bin/mypy app tests` | Strict type check |
@@ -49,7 +50,9 @@ app/
   models/            # sites/assets/sensors, telemetry, predictions, anomalies, operations (M7)
   schemas/           # Pydantic request/response models
   api/deps.py        # session, pagination, 404/409 helpers
-  api/actor.py       # X-Acting-User (asserted, not authenticated)
+  api/access.py      # M8: session → Access (role, sites); permission and site checks
+  api/actor.py       # the signed-in user, for attribution
+  auth/              # M8: roles → permissions table; sessions, passwords, invitations
   api/v1/routes/     # one module per resource
   operations/        # M7: alert rules + engine, incidents, lifecycles, recommendations,
                      #     notifications (channel interface), audit log
@@ -60,15 +63,14 @@ tests/
 
 ## Operations API (milestone 7)
 
-All under `/api/v1`. Lists return `{items, total, limit, offset}` (`limit` ≤ 100). Writes
-accept an optional `X-Acting-User: <user id>` header that attributes the change (audit log,
-timelines); it is **asserted by the client, not authenticated**, and an unknown or inactive
-id is rejected with 422. Invalid lifecycle transitions return 409 with the allowed targets;
-validation errors return 422.
+All under `/api/v1`. Lists return `{items, total, limit, offset}` (`limit` ≤ 100). Since
+milestone 8 every route needs a session, and changes are attributed to the signed-in user
+(see [Access control](#access-control-milestone-8)). Invalid lifecycle transitions return 409
+with the allowed targets; validation errors return 422.
 
 | Method & path | Purpose |
 |---|---|
-| `GET/POST /users`, `GET/PATCH /users/{id}` | People who can be assigned work (deactivate with `active: false`; never deleted) |
+| `GET /users?assignable=true` | People who can be assigned work on your sites (see milestone 8 for managing people) |
 | `GET /alerts` | Filter `status` (repeatable), `severity` (repeatable), `rule`, `machine_id`, `active`, `q`; sort `last_seen_at`/`first_seen_at`/`severity` |
 | `GET /alerts/{id}` | One alert, with `source_link` to the anomaly/prediction/state that raised it and `simulated` |
 | `POST /alerts/evaluate` | Run the alert engine now (it also runs every `ALERT_INTERVAL_S`) |
@@ -81,12 +83,41 @@ validation errors return 422.
 | `GET/POST /work-orders`, `GET/PATCH /work-orders/{id}` | Filter `status`, `priority`, `open`, `overdue`, `machine_id`, `assignee_id`, `q` (`WO-12`); sort `due_at`/`priority`/`created_at`/`number`. A second open order for the same `recommendation_key` is 409 |
 | `POST /work-orders/{id}/status` | pending ⇄ scheduled (needs `scheduled_for`) → in_progress → completed (needs `completion_notes`); cancel from any open state |
 | `POST /work-orders/{id}/assign` · `/notes` | Assign a technician, add a note |
-| `GET /notifications` · `/unread-count`, `POST /notifications/{id}/read` · `/read-all` | The acting user's in-app notifications (400 without `X-Acting-User`, 403 for someone else's) |
+| `GET /notifications` · `/unread-count`, `POST /notifications/{id}/read` · `/read-all` | The signed-in user's in-app notifications (someone else's is 404) |
 | `GET /operations/summary` | Active alerts by severity, open incidents, unresolved critical, open/overdue work orders, engine last run |
 | `GET /operations/machines` | Machine-wise alert, incident and maintenance history (search, sort, paging) |
 | `GET /operations/machines/{id}/timeline` | Alerts raised/resolved, incidents and work orders with their status changes, newest first |
-| `GET /audit` | Audit log; filter `entity_type`, `entity_id`, `actor_id`, `action` |
+| `GET /audit` | Audit log (needs `audit.read`); filter `entity_type`, `entity_id`, `actor_id`, `action` (exact, or a prefix ending in `.`), `site_id`, `start`/`end`, `q` |
 
-The live WebSocket (`/ws/live`) also carries `{"type": "alerts", "created", "resolved"}` after
-an engine run that changed something and `{"type": "notifications", "recipients": [...]}` when
-someone's inbox changed.
+The live WebSocket (`/ws/live`) also carries `{"type": "alerts"}` after an engine run that
+changed something, and `{"type": "notifications"}` to the people whose inbox changed.
+
+## Access control (milestone 8)
+
+Roles, permissions and status codes: [docs/ROLES_AND_PERMISSIONS.md](../../docs/ROLES_AND_PERMISSIONS.md).
+
+- No session → 401; missing permission → 403; a record or site you can't reach → 404; a change
+  on an archived site → 409.
+- Site-scoped lists (`/machines`, `/assets`, `/alerts`, `/incidents`, `/work-orders`,
+  `/anomalies`, `/predictions/latest`, `/dashboard/overview`, `/operations/*`, …) accept
+  `site_id` and return only your sites.
+- Scripts send `Authorization: Bearer <token>`. Get one with `issue_token: true` on login or on
+  accepting an invitation. Browsers use the `itw_session` cookie.
+
+| Method & path | Purpose |
+|---|---|
+| `POST /auth/login` | `{email, password, issue_token?}` → profile, sets the session cookie; 401 on bad credentials, 429 when throttled |
+| `POST /auth/logout` | Ends this session |
+| `GET /auth/me` | You, your organization, role, permissions and reachable sites |
+| `GET /auth/roles` | The role → permission table |
+| `POST /auth/password` | Change your password (ends your other sessions) |
+| `GET /auth/invitations/{token}` | Preview a pending invitation (no session needed) |
+| `POST /auth/invitations/accept` | `{token, password, name?, issue_token?}` → activates the account and signs in |
+| `GET/PATCH /organization` | Your organization; rename needs `org.manage` |
+| `GET/POST /sites`, `GET/PATCH/DELETE /sites/{id}` | Sites you can reach; create and delete need `org.manage`, edit needs `site.edit`; delete only without machines |
+| `POST /sites/{id}/archive` · `/restore` | Archive (read-only, kept) or restore |
+| `GET /users`, `GET /users/{id}` | People who share a site with you; filter `status`, `role`, `site_id`, `assignable`, `q` |
+| `POST /users/invitations` | `{name, email, role, site_ids}` → the person (status `invited`) and a one-time `invitation_url` |
+| `POST /users/{id}/invitation` · `DELETE …` | Reissue (revokes the previous link) or revoke a pending invitation |
+| `PATCH /users/{id}` | `name`, `role`, `site_ids`, `active` (deactivating ends their sessions) |
+| `GET /fleet/overview` | Per-site comparison and totals; `site_id` (repeatable), `machine_type`, `state`, `start`/`end` (≤ 31 days), `include_archived`; lists unavailable metrics |
