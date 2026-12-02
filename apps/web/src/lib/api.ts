@@ -661,10 +661,29 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
+/**
+ * Who the browser is acting as (milestone 7). Sent as X-Acting-User to attribute changes
+ * and select notifications. Asserted by the client, not authenticated.
+ */
+export const ACTING_USER_KEY = "industrialtwin.actingUser";
+export const ACTING_USER_EVENT = "industrialtwin:acting-user";
+
+export function actingUserId(): string | null {
+  if (typeof window === "undefined") return null;
   try {
-    res = await fetch(`${config.apiBaseUrl}${path}`, { cache: "no-store", ...init });
+    return window.localStorage.getItem(ACTING_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  const headers = new Headers(init?.headers);
+  const actor = actingUserId();
+  if (actor) headers.set("X-Acting-User", actor);
+  try {
+    res = await fetch(`${config.apiBaseUrl}${path}`, { cache: "no-store", ...init, headers });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiError("API unreachable");

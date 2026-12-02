@@ -5,6 +5,7 @@ import {
   BrainCircuit,
   FlaskConical,
   LayoutDashboard,
+  Siren,
   ScanSearch,
   SlidersHorizontal,
   Wrench,
@@ -29,7 +30,8 @@ export const NAV: NavItem[] = [
   { label: "AI Insights", href: "/insights", icon: BrainCircuit, available: true },
   { label: "Anomalies", href: "/anomalies", icon: ScanSearch, available: true },
   { label: "Simulation Lab", href: "/simulation", icon: FlaskConical, available: true },
-  { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
+  { label: "Operations", href: "/operations", icon: Siren, available: true },
+  { label: "Maintenance", href: "/maintenance", icon: Wrench, available: true },
 ];
 
 export function AppSidebar({ activeHref }: { activeHref: string }) {

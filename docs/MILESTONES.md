@@ -378,3 +378,89 @@ clearly on one machine, trades energy for served demand on two, and loses on one
 - The twin generated the training data, so nothing here is evidence about a real machine.
 - The health-stress index ranks operating points; it is not a calibrated life model.
 - One RL training seed per machine; demand assumed observed and controls exact.
+
+## Milestone 7 — Intelligent alerting, incidents and predictive maintenance workflows ✅ (in-app notifications only)
+
+Builds on the existing machine states, predictions and anomaly episodes; nothing from earlier
+milestones was replaced. There is still no authentication: the person a browser "acts as" is
+sent in an `X-Acting-User` header that is asserted, not verified (milestone 8 replaces it).
+
+### Alerts
+- [x] Rules for sensor limits (via machine state), offline machines, failure risk sustained
+  over two predictions, wear / remaining life, and open anomaly episodes; severities
+  info / warning / high / critical; each alert has machine, timestamps, description and
+  recommended action. Unit-tested per rule.
+- [x] No duplicates for an ongoing issue: the engine updates the open alert for a condition,
+  and a partial unique index rejects a second open alert for it (tested directly against
+  PostgreSQL).
+- [x] Status follows the condition: escalation re-activates an acknowledged alert and keeps
+  `peak_severity`; a cleared condition resolves the alert after a 60 s hold; a return within
+  the hold is the same alert (occurrences + 1); after resolution a new alert is raised.
+- [x] Each alert links to its origin (machine-page section for the state, prediction or
+  anomaly episode; the episode id is kept) and says whether it was raised from simulated
+  telemetry.
+
+### Incidents
+- [x] Created from an alert (or several on one machine) or by hand; open → acknowledged →
+  investigating → resolved (resolution required) → closed; reopen from resolved; invalid
+  transitions return 409 with the allowed targets.
+- [x] Assignment (active users only), notes, linked alerts and work orders, full timeline;
+  time to acknowledge, time to resolve and open duration.
+
+### Predictive maintenance
+- [x] Recommendations from wear/RUL, sustained high failure risk and known-fault anomaly
+  episodes, with priority and due date; one open work order per recommendation (409 on a
+  second).
+- [x] Work orders: create (from a recommendation, an incident or by hand), assign, schedule
+  (date required), start, complete (notes required), cancel; history per work order and per
+  machine; due-date reminders to the assignee (or all technicians) once per due date.
+
+### Notifications and audit
+- [x] In-app notifications for critical alerts, high/critical incidents, assignments, status
+  changes and maintenance due/overdue; unread counts, mark one / all read; 403 for someone
+  else's notification.
+- [x] Channel interface for email/push; only `in_app` exists and an unknown configured
+  channel fails at startup. **Email and push are not implemented.**
+- [x] Audit log for alert, incident, work-order and user changes (system actions have no
+  actor).
+
+### API, storage and web
+- [x] Migration 0007 (users, alerts, incidents, incident_events, work_orders,
+  work_order_events, notifications, audit_log); verified upgrade → downgrade 0006 → upgrade,
+  and `alembic check` reports no drift. Machines with operational history can't be deleted.
+- [x] Endpoints with validation, pagination, filtering, search and sorting — see
+  [services/api/README.md](../services/api/README.md#operations-api-milestone-7).
+- [x] Web: `/operations` (summary, Alerts, Incidents, Machines, Team, Audit log),
+  `/incidents/[id]`, `/maintenance`, `/maintenance/[id]`, notification bell and "Acting as"
+  selector in the header, alerts/incidents/maintenance section on machine pages.
+
+### Tests
+- API: 30 unit tests (rules, reconcile, lifecycles, recommendations, channels) and 10
+  database tests (alert generation, dedup, escalation, auto-resolve, the unique index, incident
+  lifecycle, invalid transitions, assignment, work orders, reminders, notifications, users,
+  summary, machine history, filters, pagination, 404/409/422 cases). Full API suite: 132
+  passed, 1 skipped (TimescaleDB hypertable test; Postgres.app has no TimescaleDB).
+- ML suite unchanged: 113 passed. Web: 57 Vitest tests passed (10 new), `tsc` and ESLint clean.
+- `scripts/e2e_smoke.sh` gained an operations step (engine run, incident lifecycle including a
+  rejected transition, work order to completion, in-app notification, machine timeline).
+
+### Live verification (Docker stack, simulated telemetry)
+- The engine raised alerts on its own from the running simulator: end-of-life (wear / RUL)
+  critical on CMP-302 and FAN-401, failure risk high on CMP-302. All were marked simulated.
+- In the browser, at phone width (293 px pane): added an engineer and a technician, acknowledged
+  an alert, opened INC-1 from it with an assignee, moved it to Investigating, created WO-1 from
+  the incident, then scheduled, started and completed WO-1 with notes. The incident was then
+  resolved and closed through the API: resolving without a resolution was rejected (409).
+- The assignee received 8 in-app notifications (assignments and every status change), and the
+  header bell showed "8 unread" when acting as them. The audit log recorded each change, and the
+  machine page's operations section showed the merged timeline. No console errors.
+- Found and fixed: timelines showed raw statuses ("in_progress"); they now read "In progress".
+- Found and fixed: the Docker database stayed on migration 0006 because the `api-init` image
+  was not rebuilt; the README now says to build it too.
+
+### Known limitations
+- No authentication or authorisation: anyone who can reach the API can act as anyone.
+- Notifications are in-app only.
+- Alert thresholds for wear, RUL and failure risk rest on models trained on simulated data.
+- The engine runs inside the API process; with several API replicas each would evaluate
+  (the unique index keeps that safe, but it is wasted work).

@@ -38,6 +38,8 @@ export type LiveEvent =
   | { type: "predictions"; items: Prediction[] }
   | { type: "anomalies"; items: AnomalyAssessment[] }
   | { type: "drift"; items: { kind: string; feature: string | null }[] }
+  | { type: "alerts"; created: number; resolved: number }
+  | { type: "notifications"; recipients: string[] }
   | { type: "heartbeat"; time: string };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting";

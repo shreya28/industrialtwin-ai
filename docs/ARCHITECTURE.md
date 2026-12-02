@@ -206,7 +206,10 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
                   ├──1 machine_states    PK asset_id           current state + reasons
                   ├──< machine_predictions  (asset_id, created_at)  model outputs over time
                   ├──< machine_anomalies    (asset_id, started_at)  anomaly episodes
-                  └──< drift_events         (asset_id, detected_at) drift detections
+                  ├──< drift_events         (asset_id, detected_at) drift detections
+                  ├──< alerts ──> incidents ──< incident_events            (M7, RESTRICT)
+                  └──< work_orders ──< work_order_events                   (M7, RESTRICT)
+users ──< notifications;  users referenced by assignments, events and audit_log  (M7)
 ```
 
 | Table | Kind | Status | Notes |
@@ -222,7 +225,12 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `machine_anomalies` | relational | **Built** (M5) | one row per anomaly episode: peak severity, status, category, alert, SHAP contributions, residuals, reasons, guard/novelty snapshot |
 | `drift_events` | relational | **Built** (M5) | PSI+KS feature / operating-profile drift and ADWIN changes; statistic, p-value, recommendation |
 | model versions | filesystem | **Built** (M5) | `MODEL_DIR/registry.json` + bundle directories (no table needed) |
-| `maintenance_events` | relational | Planned (M5) | |
+| `users` | relational | **Built** (M7) | people who can be assigned work (name, unique email, role, active); deactivated, never deleted |
+| `alerts` | relational | **Built** (M7) | one row per alert; partial unique index `(asset_id, rule, dedup_key) WHERE status <> 'resolved'` = at most one open alert per condition; source type/id, evidence, `simulated`, first/last seen, `cleared_since`, occurrences |
+| `incidents`, `incident_events` | relational | **Built** (M7) | identity `number` (INC-n), lifecycle timestamps, root cause/resolution; append-only event history |
+| `work_orders`, `work_order_events` | relational | **Built** (M7) | identity `number` (WO-n), priority, status, due/scheduled/started/completed, `recommendation_key`, links to incident/alert/prediction; append-only history |
+| `notifications` | relational | **Built** (M7) | in-app inbox per user; partial index on unread |
+| `audit_log` | relational | **Built** (M7) | who (NULL = system) did what to which record, with `[old, new]` changes |
 
 **Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
 carries the same seven metrics, so a wide row is compact, inserts as one row and feeds ML
@@ -447,16 +455,62 @@ ml/industrialtwin_ml/twin/
   the URL), an optimisation-recommendations section on machine pages and a "Twin simulation"
   card in the 3D twin's machine panel linking into the lab.
 
-## 12. Security
+## 12. Alerting, incidents and maintenance workflows (milestone 7)
+
+```
+ machine_states ─┐                       ┌─> alerts (one open per condition) ─> notifications (critical)
+ predictions ────┼─> rules (pure) ─> reconcile ─┤
+ anomaly episodes┘   conditions        (engine)  └─> audit_log
+                                                     │
+                        people ─> incidents ─> incident_events / work_orders ─> work_order_events
+ predictions + anomalies ─> recommendations ─> work orders (one open per recommendation)
+```
+
+- **Rules** (`app/operations/rules.py`, pure, unit-tested) turn what milestones 2–5 already
+  produce into *conditions*, each keyed by `(machine, rule, dedup_key)`: sensor limits via the
+  machine state, offline, failure risk sustained over the last two predictions, wear/RUL from
+  the latest prediction (≤ `3 × PREDICTION_INTERVAL_S`, min 5 min old), and one condition per
+  open anomaly episode. An offline machine raises only the offline condition.
+- **Engine** (`app/operations/engine.py`) runs every `ALERT_INTERVAL_S` in the API process:
+  load facts → conditions → `reconcile` with the unresolved alerts (locked `FOR UPDATE`).
+  New condition → new alert. Present condition → update the same alert (severity follows the
+  condition; worse than acknowledged → active again; `peak_severity` kept). Absent condition →
+  `cleared_since`, then resolved after `ALERT_CLEAR_HOLD_S`; a return within the hold counts
+  another occurrence of the same alert. The partial unique index is the backstop: two
+  concurrent evaluations cannot both insert the same open alert. Each run also sends due-date
+  reminders for work orders due within `MAINTENANCE_NOTICE_H` (once per due date).
+- **Incidents and work orders** (`app/operations/incidents.py`, routes): lifecycles in
+  `lifecycle.py` (transition tables shared with the web app's buttons). Every status change,
+  assignment, note and link writes an event (timeline) and an audit entry in the same
+  transaction; notifications are created in that transaction and delivered after commit.
+- **Recommendations** (`recommend.py`): wear/RUL, sustained high failure risk and known-fault
+  anomaly episodes, each with a priority, due date and a stable key; a key with an open work
+  order is not offered again and cannot be ordered twice (409).
+- **Notifications** (`notify.py`): a `Channel` protocol; only `InAppChannel` exists (rows in
+  `notifications` + a `notifications` WebSocket event naming the recipients).
+  `NOTIFICATION_CHANNELS` is validated at startup, so a configured `email` fails loudly rather
+  than silently doing nothing.
+- **Acting user:** `X-Acting-User` (`app/api/actor.py`) attributes changes and selects whose
+  notifications are read. It is asserted, not authenticated; milestone 8 replaces it with the
+  token's identity without changing the routes.
+- **History is preserved:** alerts, incidents and work orders `RESTRICT` deleting their
+  machine; users are deactivated, never deleted.
+- **Web:** `/operations` (summary, Alerts, Incidents, Machines, Team, Audit log),
+  `/incidents/[id]`, `/maintenance`, `/maintenance/[id]`, a notification bell and "Acting as"
+  selector in the header, and an alerts/incidents/maintenance section on machine pages.
+
+## 13. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
-- **No authentication yet (M7):** REST write endpoints, simulator control and the WebSocket
+- **No authentication yet (M8):** REST write endpoints, simulator control and the WebSocket
   stream are open to anyone who can reach the API; Mosquitto accepts anonymous clients. Local
   development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
   file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
+- The M7 `X-Acting-User` header is not verified: anyone can act as, or read the notifications
+  of, any person in the directory.
 
-## 13. Roadmap
+## 14. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -467,5 +521,6 @@ ml/industrialtwin_ml/twin/
 | 4 — Predictive maintenance | ✅ Historian, feature pipeline, forecasts/degradation/failure risk/RUL (RF/XGBoost/GB vs baselines), prediction API, AI Insights + twin integration (synthetic data) |
 | 5 — Anomaly intelligence | ✅ Load-conditioned multivariate detection (IF, MCD, autoencoder), known/unseen/uncertain, SHAP, drift (PSI/KS/ADWIN), registry with gated promotion and rollback, Anomalies page + machine/twin integration (synthetic data) |
 | 6 — Simulation & optimisation | ✅ What-if simulation on the twin, Simulation Lab, multi-objective optimisation, explained recommendations, RL control (PPO) vs conventional baselines; simulation only, physical control disabled |
-| 7 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
-| 8 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 7 — Alerting & maintenance workflows | ✅ Alert engine (dedup, escalation, auto-resolve), incidents, predictive maintenance work orders, in-app notifications, audit log, Operations/Maintenance pages |
+| 8 — Auth + external notifications | JWT/RBAC replacing `X-Acting-User`, broker ACLs, email and mobile push channels |
+| 9 — Hardware | ESP32/gateway publisher on the same MQTT contract |
