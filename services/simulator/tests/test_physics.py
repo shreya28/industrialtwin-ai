@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 from industrialtwin_common.messages import Metrics, Scenario
+from industrialtwin_common.physics import MachineModel
 
 from industrialtwin_sim.fleet import MachineSpec, load_fleet
-from industrialtwin_sim.physics import MachineModel
 
 FLEET = load_fleet()
 SPECS = {m.machine_id: m for m in FLEET.machines}

@@ -20,9 +20,9 @@ from industrialtwin_common.messages import (
     StopCommand,
     TelemetryMessage,
 )
+from industrialtwin_common.physics import MachineModel
 
 from industrialtwin_sim.fleet import Fleet
-from industrialtwin_sim.physics import MachineModel
 
 
 class CommandError(ValueError):

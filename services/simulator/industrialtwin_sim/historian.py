@@ -36,11 +36,11 @@ from industrialtwin_common.messages import (
     TelemetryMessage,
 )
 from industrialtwin_common.mqtt import MqttService, MqttSettings
+from industrialtwin_common.physics import MachineModel
 from industrialtwin_common.topics import telemetry_topic
 
 from industrialtwin_sim.config import SimSettings
 from industrialtwin_sim.fleet import load_fleet
-from industrialtwin_sim.physics import MachineModel
 
 logger = logging.getLogger("industrialtwin_sim.historian")
 
