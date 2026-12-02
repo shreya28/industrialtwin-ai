@@ -625,3 +625,140 @@ and audit history move into one organization through migration `0008`. Full rule
   dashboard's ingest counters are deployment-wide, not per site.
 - Mosquitto still accepts anonymous clients. Broker ACLs and TLS remain for the hardware
   milestone.
+
+## Milestone 9 — Analytics, energy intelligence and operational optimisation ✅
+
+Turns stored telemetry, predictions, alerts, incidents and work orders into energy and
+operational analytics, explained insights, recommendations and a baseline-vs-optimised
+comparison. Every figure is defined in [ANALYTICS.md](ANALYTICS.md). Telemetry in this
+repository is simulated, and every figure, insight and recommendation says so.
+
+### Data pipeline
+- **Rollups.** `machine_rollups` holds 15-minute buckets built from per-minute averages.
+  Duplicates count once, mixed sampling rates weigh each minute once, and gaps are not filled.
+- **Refresh.** `RollupJob` refreshes the rollups incrementally every `ANALYTICS_INTERVAL_S`
+  (default 60 s). It uses a watermark on `received_at` with a BRIN index, so late or replayed
+  readings recompute their original buckets. The upsert is idempotent.
+- **One code path for every view.** All analytics read only the rollups, through one scope
+  resolver and one aggregation:
+  - site access, range limits (≤ 366 days; hourly ≤ 31) and site time zones apply equally to
+    the dashboard, CSV, report and optimisation;
+  - additive sums mean no averages of averages.
+
+### Energy and operations
+- **Energy:**
+  - kWh per period, site and machine, with share of total;
+  - average and peak (1-minute) power and coverage — gaps lower energy and coverage says by
+    how much;
+  - kWh per running hour, load profile by hour of day, peak hours and `data_source`.
+- **Operations:**
+  - observed, uptime, downtime, running and idle hours; availability, utilisation and load;
+  - time outside limits, health and the model degradation trend (slope and R²);
+  - failures (high or critical incidents), and MTBF and MTTR only with ≥ 2 failures and
+    ≥ 24 running hours (≥ 2 resolved for MTTR), otherwise `null` with the reason;
+  - work orders created, completed, open and overdue, and mean repair time;
+  - a paged machine table.
+
+### Insights and recommendations
+- **Insights** compare the range with the preceding 14 days (7–90 configurable):
+  - load-normalised energy above the baseline, using a regression of power on load;
+  - availability drop, more time outside limits, worsening model degradation and recurring
+    anomalies.
+  - Each insight has an explanation, evidence and confidence. Machines without enough data are
+    listed as skipped. An open alert that already covers the condition is linked, not
+    duplicated.
+- **Recommendations** (`analytics_recommendations`, `AR-n`):
+  - Prioritised by severity × impact × confidence, with their evidence; impact is measured
+    evidence, never a projected saving.
+  - Statuses are new / accepted / rejected / completed, with transitions enforced (409 on an
+    invalid one) and audited.
+  - Accepting can open an M7 work order. Completing that work order completes the
+    recommendation.
+  - Idempotent (one open per machine and condition). Rejections cool down for 7 days.
+  - Health and anomaly conditions that M7 alerts or predictive-maintenance work orders already
+    handle are skipped.
+  - New permission `recommendations.manage` (site manager, maintenance engineer, org admin).
+
+### Optimisation
+- **Comparison.** `POST /analytics/optimization` runs the milestone-6 optimiser (reused, not
+  copied) for up to 12 machines: current vs optimised power, health stress, energy per output
+  and downtime risk.
+- **What the user sees:** user weights, constraints, assumptions, and per-machine `ok` /
+  `infeasible` / `error`.
+- **Simulated vs measured.** Optimised figures are labelled simulated. Measured average power
+  from the rollups is shown beside them as context. Nothing is sent to any machine.
+
+### Web
+- **`/analytics`:**
+  - Filters: date range presets or custom, site, machine type, machine and period. They are
+    kept in the URL.
+  - Drill-down breadcrumb: organization → site → machine.
+  - Four tabs:
+    - **Energy:** KPI tiles, stacked bars by site, load profile, peak hours, site and machine
+      tables.
+    - **Operations:** availability and utilisation, downtime, degradation trend, machine table.
+    - **Insights & recommendations:** accept, reject or complete actions, gated by permission.
+    - **Optimisation:** weight sliders and the baseline vs optimised table.
+- **Exports:** CSV for energy, operations, recommendations and the full report.
+- **`/analytics/report`:** a light printable report with the same figures (Print → PDF).
+- **Charts:** recharts with a dark categorical palette checked by the colour validator, and a
+  legend only when there are two or more series.
+
+### Migration `0009`
+- Adds `machine_rollups`, `analytics_jobs` and `analytics_recommendations`, and a BRIN index on
+  `machine_readings.received_at`. It only adds objects; nothing existing is changed.
+- **Live run:** applied to the local Docker database after a backup
+  (`local-backups/pre-m9-20261202-224132.dump`, verified with `pg_restore -l`). The first
+  rollup run backfilled 8,557 buckets for 10 machines (2026-11-17 to 2026-12-02).
+
+### Tests
+- **API: 188 passed, 1 skipped**, up from 168.
+- **`test_analytics.py` (17 tests):**
+  - aggregation accuracy with mixed sampling rates, duplicates and gaps;
+  - an idempotent refresh that takes late replays;
+  - site time zones, range limits, MTBF/MTTR thresholds and pagination;
+  - site and organization isolation, including the machine picker;
+  - CSV equal to the JSON, and formula neutralisation;
+  - a load-normalised energy insight;
+  - the recommendation lifecycle with work order and audit, and the rejection cooldown;
+  - a health insight linking the existing alert;
+  - status freshness and priority values;
+  - optimisation on the real fleet (no simulator commands) and its limits.
+- `test_access.py` adds the analytics routes to the 401 checks. Ruff, ruff format and mypy
+  `--strict` are clean.
+- **Web: 75 Vitest tests passed** (10 new for the analytics helpers). `tsc`, ESLint and
+  `next build` are clean.
+- **Other packages:** ML 113 passed; Common 20 passed; Simulator 75 passed — all unchanged.
+- **`scripts/e2e_smoke.sh`** now:
+  - waits for the first rollup;
+  - checks energy, operations and the report CSV header;
+  - checks that a viewer is refused generating recommendations (403) while a site manager
+    succeeds;
+  - fetches `/analytics` and `/analytics/report`.
+  - That section passed against the running stack. The full script needs a fresh stack and
+    runs in CI.
+
+### Live verification (Docker stack, simulated telemetry)
+- **Stack.** After the rebuild, `api-init` applied 0009. The rollup job ran every minute, and
+  the recommendation job created its first recommendation (recurring anomalies on GBX-501).
+- **Browser, signed in as a viewer:**
+  - **Energy:** 24,123.3 kWh over 7 days, 26.4 kW average, 105.8 kW peak and 54 % coverage.
+    Coverage matches the days the stack was actually running.
+  - **Operations:** 54.4 % availability, with 765.5 h of downtime from those offline days.
+    MTBF and MTTR show "needs at least 2 failures" because only 1 incident was in range.
+  - **Insights:** the availability drops, explained as missing telemetry.
+  - **Optimisation:** the run button was disabled for the viewer role.
+  - **Report:** the printable report showed the same totals.
+
+### Known limitations
+- Downtime cannot tell planned stops, network outages and failures apart without a production
+  schedule. Availability recommendations ask people to confirm before opening an incident.
+- Energy is reported power integrated per minute, not a utility meter. No tariff means no cost
+  figures, and gaps understate energy (coverage shows by how much).
+- Baselines need at least a day of history per machine; new machines are skipped, with a
+  reason.
+- Optimisation is simulation only and is only as good as the milestone-6 twin. Each run is
+  limited to 12 machines.
+- Browser checks of the accept/reject flow and of an optimisation run were not repeated here,
+  because creating a test account was blocked in this environment. Both flows are covered by
+  the API tests.

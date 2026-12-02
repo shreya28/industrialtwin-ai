@@ -565,7 +565,61 @@ ml/industrialtwin_ml/twin/
   users given every existing site, audit rows attributed. Tests run upgrade → downgrade →
   upgrade.
 
-## 14. Security
+## 14. Analytics and energy intelligence (milestone 9)
+
+```
+machine_readings ──(RollupJob, 60 s, BRIN on received_at)──▶ machine_rollups (15-min sums)
+                                                                  │
+          scope.resolve (sites, range, granularity) ─▶ metrics.collect (one GROUP BY)
+                                                                  │
+        energy · operations · insights ─▶ recommendations (RecommendationJob, 15 min)
+                 │                                   └─▶ work orders (M7) on accept
+                 └─ optimization (M6 optimiser, simulated) · report · CSV
+```
+
+Formulas, thresholds and limitations: [ANALYTICS.md](ANALYTICS.md).
+
+- **Rollups** (`app/analytics/rollup.py`, migration `0009`):
+  - Raw readings are averaged per minute, then summed into 15-minute buckets of additive
+    fields: reporting, running and state minutes, power and its minutes, peak 1-minute power,
+    load, temperature, vibration, health, and simulated minutes.
+  - Duplicates collapse on the readings primary key; mixed sampling rates count each minute
+    once; gaps add nothing.
+  - The refresh is incremental and idempotent. Readings received since the watermark mark
+    their buckets for recomputation, so late data lands in the right bucket.
+- **Scope** (`app/analytics/scope.py`): every endpoint (dashboard, CSV, report, optimisation)
+  resolves its filters the same way:
+  - machines within the caller's sites (404 otherwise);
+  - range limits: ≤ 366 days, hourly ≤ 31 days;
+  - periods in the site's time zone;
+  - `site_scope()` gives background jobs the same per-site scope.
+- **Metrics** (`app/analytics/metrics.py`):
+  - One grouped query per request over the rollups, plus small indexed lookups: first reading
+    per machine, incidents, work orders, predictions, anomalies.
+  - `Agg` sums combine machines, sites and periods exactly, so averages are ratios of sums.
+- **Insights** (`app/analytics/insights.py`): the range is compared with the preceding baseline:
+  - load-normalised energy regression (`regr_slope`/`regr_intercept` in SQL);
+  - availability, time outside limits, model degradation trend and anomaly episodes.
+  - Open M7 alerts that already cover a condition are linked (`already_alerted`), not
+    duplicated.
+- **Recommendations** (`app/analytics/recommendations.py`, `analytics_recommendations`):
+  - A partial unique index keeps one open recommendation per machine and condition.
+  - Conditions handled by M7 alerts or predictive-maintenance work orders are skipped.
+  - Accepting can open a work order (`recommendation_key = analytics:AR-n`); completing that
+    order completes the recommendation.
+  - Every change is audited.
+- **Optimisation** (`app/analytics/optimization.py`):
+  - Calls the Simulation Lab's `_context`/`_optimize` per machine (≤ 12), so the M6 optimiser
+    is reused rather than copied.
+  - Measured power is shown beside the result and kept separate from the simulated figures.
+  - No simulator or machine commands are issued.
+- **Web** (`apps/web/src/components/analytics/`):
+  - `/analytics` has Energy, Operations, Insights & recommendations, and Optimisation tabs.
+  - Filters live in the URL; the breadcrumb drills down organization → site → machine.
+  - CSV downloads.
+  - `/analytics/report` is a light print layout fed by `GET /analytics/report`.
+
+## 15. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -577,7 +631,7 @@ ml/industrialtwin_ml/twin/
 - The sign-in throttle and the live hub are per process: scaling the API out needs a shared
   store.
 
-## 15. Roadmap
+## 16. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -590,5 +644,6 @@ ml/industrialtwin_ml/twin/
 | 6 — Simulation & optimisation | ✅ What-if simulation on the twin, Simulation Lab, multi-objective optimisation, explained recommendations, RL control (PPO) vs conventional baselines; simulation only, physical control disabled |
 | 7 — Alerting & maintenance workflows | ✅ Alert engine (dedup, escalation, auto-resolve), incidents, predictive maintenance work orders, in-app notifications, audit log, Operations/Maintenance pages |
 | 8 — Fleet + access control | ✅ Organizations and sites, fleet overview, invitations and sessions, role- and site-based access on REST and WebSocket, append-only audit log, Settings |
+| 9 — Analytics & energy intelligence | ✅ 15-minute rollups, energy/operations analytics with drill-down, baseline insights, recommendations linked to work orders, baseline-vs-optimised comparison (simulated), CSV and printable reports |
 | Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
-| 9 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 10 — Hardware | ESP32/gateway publisher on the same MQTT contract |

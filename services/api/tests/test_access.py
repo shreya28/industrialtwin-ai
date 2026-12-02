@@ -58,6 +58,9 @@ PROTECTED = [
     "/notifications",
     "/operations/summary",
     "/dashboard/overview",
+    "/analytics/energy",
+    "/analytics/recommendations",
+    "/analytics/report.csv",
     "/auth/me",
 ]
 

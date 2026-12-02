@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     # Comma-separated delivery channels. Only "in_app" exists; email/push are not built.
     notification_channels: str = "in_app"
 
+    # --- Analytics (milestone 9) ---
+    # Background jobs: 15-minute rollups of new readings, and recommendation generation.
+    analytics_enabled: bool = True
+    analytics_interval_s: float = Field(default=60.0, ge=5, le=3_600)
+    recommendation_interval_s: float = Field(default=900.0, ge=60, le=24 * 3_600)
+
     # --- Organizations and access control (milestone 8) ---
     # Signed-in sessions last this long (then the user signs in again).
     session_ttl_hours: float = Field(default=12.0, gt=0, le=24 * 30)

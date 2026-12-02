@@ -412,6 +412,44 @@ Settings → Team. Rebuild `api-init` so Compose applies it: `docker compose up 
 Settings: `SESSION_TTL_HOURS`, `INVITATION_TTL_HOURS`, `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_S`,
 `PLATFORM_ORG_SLUG`, `WEB_BASE_URL` (see [services/api/.env.example](services/api/.env.example)).
 
+## Analytics and energy intelligence (milestone 9)
+
+**Analytics** (`/analytics`) turns stored telemetry into energy and operational figures, using
+15-minute rollups that a background job keeps current every minute. Every figure, threshold and
+limitation is defined in [docs/ANALYTICS.md](docs/ANALYTICS.md).
+
+- **Filters.** Date range (presets or custom, up to a year), site, machine type and machine.
+  Periods are hourly, daily, weekly or monthly. The breadcrumb drills down organization → site →
+  machine, and filters are kept in the URL so a view can be shared.
+- **Energy.** kWh per period and site, average and peak power, data coverage, kWh per running
+  hour, load profile by hour of day, peak hours and a machine ranking.
+  - Gaps are never filled: coverage shows how much telemetry is missing.
+  - No tariff is applied, so no cost is shown.
+- **Operations.**
+  - Availability, utilisation, downtime and time outside limits.
+  - Degradation trend from the predictive-maintenance model.
+  - Failures, plus MTBF and MTTR once there is enough history.
+  - Work orders.
+- **Insights and recommendations.**
+  - The selected range is compared with the 14 days before it. Flags cover higher energy at the
+    same load, availability drops, more time outside limits, worsening health and recurring
+    anomalies. Each flag is explained, carries its evidence and links any open alert already
+    covering it.
+  - Recommendations can be accepted, optionally creating a work order, then rejected or
+    completed. They are ranked by severity × impact × confidence.
+- **Optimisation.** Compares each machine's current operating point with the Simulation Lab
+  optimiser's best point, with adjustable weights.
+  - Every optimised figure is labelled simulated, and measured power is shown beside it.
+  - Nothing is sent to any machine.
+- **Exports.** CSV for each view, plus a printable report (`/analytics/report`, Print → PDF)
+  with the same figures.
+
+**Database migration:** `0009` adds `machine_rollups`, `analytics_jobs` and
+`analytics_recommendations`, and a BRIN index on `machine_readings.received_at`. It only adds
+objects. The first rollup run backfills the stored history.
+
+**Settings:** `ANALYTICS_ENABLED`, `ANALYTICS_INTERVAL_S` and `RECOMMENDATION_INTERVAL_S`.
+
 ## Quality checks
 
 ```bash
@@ -436,7 +474,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 6 | Digital-twin simulation and optimisation: what-if, Simulation Lab, multi-objective optimisation, explained recommendations, RL control vs conventional baselines | ✅ Done (simulation only) |
 | 7 | Intelligent alerting, incidents, predictive maintenance work orders, in-app notifications, audit log | ✅ Done (in-app notifications only) |
 | 8 | Multi-site fleet management, organizations, sign-in, role- and site-based access control, append-only audit log | ✅ Done (invitation links, no email) |
-| 9 | Real IoT hardware over the same MQTT contract | Planned |
+| 9 | Analytics and energy intelligence: rollups, energy and operational KPIs, baseline insights, recommendations, baseline-vs-optimised comparison, CSV and printable reports | ✅ Done (simulated telemetry) |
+| 10 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 

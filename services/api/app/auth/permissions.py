@@ -30,6 +30,7 @@ class Permission(StrEnum):
     USERS_INVITE = "users.invite"  # invite and manage lower roles on your own sites
     AUDIT_READ = "audit.read"
     SIMULATIONS_RUN = "simulations.run"  # what-if, optimisation, RL episodes, saved runs
+    RECOMMENDATIONS_MANAGE = "recommendations.manage"  # accept / reject / complete, generate
 
 
 ORG_WIDE: frozenset[Permission] = frozenset(
@@ -54,6 +55,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
             _P.USERS_INVITE,
             _P.AUDIT_READ,
             _P.SIMULATIONS_RUN,
+            _P.RECOMMENDATIONS_MANAGE,
         }
     ),
     UserRole.MAINTENANCE_ENGINEER: frozenset(
@@ -65,6 +67,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
             _P.NOTES_ADD,
             _P.WORK_ORDERS_MANAGE,
             _P.SIMULATIONS_RUN,
+            _P.RECOMMENDATIONS_MANAGE,
         }
     ),
     UserRole.OPERATOR: frozenset(

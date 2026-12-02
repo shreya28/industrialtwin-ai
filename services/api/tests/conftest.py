@@ -30,6 +30,7 @@ os.environ.setdefault("DEPENDENCY_TIMEOUT_SECONDS", "0.5")
 os.environ["MQTT_ENABLED"] = "false"
 os.environ["PREDICTIONS_ENABLED"] = "false"  # tests run predictions explicitly
 os.environ["ALERTS_ENABLED"] = "false"  # tests run the alert engine explicitly
+os.environ["ANALYTICS_ENABLED"] = "false"  # tests run rollups/recommendations explicitly
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -47,6 +48,7 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
+    "analytics_recommendations, machine_rollups, analytics_jobs, "
     "invitations, auth_sessions, site_memberships, audit_log, notifications, work_order_events, "
     "work_orders, incident_events, alerts, "
     "incidents, users, simulation_runs, machine_anomalies, drift_events, machine_predictions, "

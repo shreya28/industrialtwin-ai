@@ -15,6 +15,8 @@ from industrialtwin_common.topics import (
     TELEMETRY_SUBSCRIPTION,
 )
 
+from app.analytics.recommendations import RecommendationJob
+from app.analytics.rollup import RollupJob
 from app.core.config import Settings
 from app.ml.service import PredictionService
 from app.ml.twin import TwinService
@@ -81,6 +83,8 @@ class TelemetryRuntime:
             prediction_max_age_s=max(3 * settings.prediction_interval_s, 300.0),
             maintenance_notice_h=settings.maintenance_notice_h,
         )
+        self.rollups = RollupJob(settings.analytics_interval_s)
+        self.recommendations = RecommendationJob(settings.recommendation_interval_s)
         self._tasks: list[asyncio.Task[None]] = []
 
     async def _route(self, topic: str, payload: bytes) -> None:
@@ -118,6 +122,15 @@ class TelemetryRuntime:
             self._tasks.append(
                 asyncio.create_task(
                     self.alerts.run_forever(self.settings.alert_interval_s), name="alerts"
+                )
+            )
+        if self.settings.analytics_enabled:
+            self._tasks.append(
+                asyncio.create_task(self.rollups.run_forever(), name="analytics-rollups")
+            )
+            self._tasks.append(
+                asyncio.create_task(
+                    self.recommendations.run_forever(), name="analytics-recommendations"
                 )
             )
 

@@ -1,5 +1,11 @@
 """ORM models. Every model module is imported here so ``Base.metadata`` registers it for Alembic."""
 
+from app.models.analytics import (
+    AnalyticsJob,
+    MachineRollup,
+    Recommendation,
+    RecommendationStatus,
+)
 from app.models.asset import Asset
 from app.models.enums import (
     METRIC_SENSOR_TYPES,
@@ -40,6 +46,7 @@ __all__ = [
     "AlertRule",
     "AlertSeverity",
     "AlertStatus",
+    "AnalyticsJob",
     "Asset",
     "AssetStatus",
     "AssetType",
@@ -53,10 +60,13 @@ __all__ = [
     "MachineAnomaly",
     "MachinePrediction",
     "MachineReading",
+    "MachineRollup",
     "MachineState",
     "MachineStateRecord",
     "Notification",
     "Organization",
+    "Recommendation",
+    "RecommendationStatus",
     "Sensor",
     "SensorReading",
     "SensorType",

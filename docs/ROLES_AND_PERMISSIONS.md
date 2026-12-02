@@ -52,6 +52,7 @@ sites the user can reach.
 | `users.invite` | Invite and manage people with a **lower** role on **your own** sites | ✓ | ✓ | | | |
 | `audit.read` | Read the audit log for your sites | ✓ | ✓ | | | |
 | `simulations.run` | What-if simulations, optimisation, RL episodes, saved runs | ✓ | ✓ | ✓ | | |
+| `recommendations.manage` | Accept, reject and complete analytics recommendations; regenerate them | ✓ | ✓ | ✓ | | |
 
 ## Who may manage whom
 

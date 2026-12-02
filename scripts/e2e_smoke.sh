@@ -220,7 +220,30 @@ curl -fsS "$API/api/v1/audit?q=e2e.tech.$STAMP&limit=100" \
   | json "{'user.invited', 'user.invitation_accepted'} <= {a['action'] for a in d['items']}" | grep -qx True \
   || fail "invitation not in the audit log"
 
-step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab, operations, maintenance)"
+step "Analytics: rollups, energy, operations, recommendations, report (milestone 9)"
+# The rollup job runs every ANALYTICS_INTERVAL_S (60 s by default); wait for its first run.
+for _ in $(seq 1 30); do
+  curl -fsS "$API/api/v1/analytics/status" | json "d['machines_with_data'] > 0" | grep -qx True && break
+  sleep 5
+done
+curl -fsS "$API/api/v1/analytics/status" | json "(d['machines_with_data'], d['data_through'])" \
+  || fail "analytics status failed"
+curl -fsS "$API/api/v1/analytics/energy?site_id=$SITE" \
+  | json "d['totals']['energy_kwh'] is not None and d['totals']['data_source'] in ('simulated', 'mixed', 'measured')" \
+  | grep -qx True || fail "energy analytics returned no energy"
+curl -fsS "$API/api/v1/analytics/operations?site_id=$SITE" \
+  | json "d['totals']['availability_pct'] is not None" | grep -qx True || fail "operations analytics failed"
+curl -fsS "$API/api/v1/analytics/report.csv?site_id=$SITE" | head -1 \
+  | grep -q '^section,level,period_start' || fail "report CSV header wrong"
+TOKEN=$VIEWER_TOKEN
+curl -fsS -o /dev/null "$API/api/v1/analytics/recommendations" || fail "viewer cannot read recommendations"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/analytics/recommendations/generate")
+[[ "$code" == "403" ]] || fail "a viewer generating recommendations returned $code, expected 403"
+TOKEN=$MGR_TOKEN
+post analytics/recommendations/generate '{}' | json "sorted(d)" || fail "recommendation generation failed"
+TOKEN=$ADMIN_TOKEN
+
+step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab, operations, maintenance, analytics)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
 curl -fsS -o /dev/null "$WEB/insights" || fail "web /insights not reachable"
 curl -fsS -o /dev/null "$WEB/anomalies" || fail "web /anomalies not reachable"
@@ -228,6 +251,8 @@ curl -fsS -o /dev/null "$WEB/simulation" || fail "web /simulation not reachable"
 curl -fsS -o /dev/null "$WEB/operations" || fail "web /operations not reachable"
 curl -fsS -o /dev/null "$WEB/maintenance" || fail "web /maintenance not reachable"
 curl -fsS -o /dev/null "$WEB/fleet" || fail "web /fleet not reachable"
+curl -fsS -o /dev/null "$WEB/analytics" || fail "web /analytics not reachable"
+curl -fsS -o /dev/null "$WEB/analytics/report" || fail "web /analytics/report not reachable"
 curl -fsS -o /dev/null "$WEB/settings" || fail "web /settings not reachable"
 curl -fsS -o /dev/null "$WEB/login" || fail "web /login not reachable"
 

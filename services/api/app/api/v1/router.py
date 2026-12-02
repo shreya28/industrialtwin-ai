@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from app.api.access import current_access
 from app.api.v1.routes import (
     alerts,
+    analytics,
     assets,
     audit,
     auth,
@@ -54,6 +55,7 @@ for module in (
     notifications,
     operations,
     audit,
+    analytics,
 ):
     protected.include_router(module.router)
 api_router.include_router(protected)

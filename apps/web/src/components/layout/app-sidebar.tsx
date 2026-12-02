@@ -1,6 +1,7 @@
 import Link from "next/link";
 import {
   Activity,
+  BarChart3,
   Boxes,
   BrainCircuit,
   Factory,
@@ -35,6 +36,7 @@ export const NAV: NavItem[] = [
   { label: "Simulation Lab", href: "/simulation", icon: FlaskConical, available: true },
   { label: "Operations", href: "/operations", icon: Siren, available: true },
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: true },
+  { label: "Analytics", href: "/analytics", icon: BarChart3, available: true },
   { label: "Settings", href: "/settings", icon: Settings, available: true },
 ];
 

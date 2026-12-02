@@ -121,3 +121,33 @@ Roles, permissions and status codes: [docs/ROLES_AND_PERMISSIONS.md](../../docs/
 | `POST /users/{id}/invitation` · `DELETE …` | Reissue (revokes the previous link) or revoke a pending invitation |
 | `PATCH /users/{id}` | `name`, `role`, `site_ids`, `active` (deactivating ends their sessions) |
 | `GET /fleet/overview` | Per-site comparison and totals; `site_id` (repeatable), `machine_type`, `state`, `start`/`end` (≤ 31 days), `include_archived`; lists unavailable metrics |
+
+## Analytics API (milestone 9)
+
+Definitions, formulas and limitations: [docs/ANALYTICS.md](../../docs/ANALYTICS.md).
+
+All endpoints are under `/api/v1/analytics` and read only `machine_rollups` (15-minute buckets
+kept current by the rollup job every `ANALYTICS_INTERVAL_S`).
+
+**Shared filters:**
+- `start`/`end`: default the last 7 days; at most 366 days.
+- `site_id`, `machine_type` and `machine_id`: each repeatable.
+- `granularity`: `auto`, `hour` (ranges ≤ 31 days), `day`, `week` or `month`.
+- `include_archived`
+
+Machines outside your sites are never included. A site or machine you can't reach returns 404,
+and an invalid range returns 422.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /analytics/status` | Rollup freshness: `data_through`, `last_run_at`, `machines_with_data` |
+| `GET /analytics/machines` | Machines in the filter (for pickers), with site and type |
+| `GET /analytics/energy` · `/energy.csv` | kWh per period, site and machine; average and peak power, coverage, share, kWh per running hour, load profile, peak hours, `data_source`, assumptions |
+| `GET /analytics/operations` · `/operations.csv` | Uptime, downtime, availability, utilisation, load, time outside limits, health and degradation trend, failures, MTBF/MTTR (null with a note when history is short), work orders; machine table paged by `limit` (1–500) and `offset` |
+| `GET /analytics/insights` | The range against the previous `baseline_days` (7–90, default 14): flagged conditions with explanation, evidence, confidence and any open alert already covering them; `checked` and `skipped` with reasons |
+| `GET /analytics/recommendations` · `/recommendations.csv` | Paged; filter `status` (repeatable), `site_id`, `machine_id`, `kind`; ordered by priority |
+| `POST /analytics/recommendations/generate` | Analyse the last 7 days now (`site_id` optional); needs `recommendations.manage` on every site involved |
+| `GET /analytics/recommendations/{id}` | One recommendation with evidence, linked incident and work order |
+| `POST /analytics/recommendations/{id}/status` | `{status, note?, create_work_order?}`. Transitions: new → accepted / rejected; accepted → completed / rejected; any other is 409. Needs `recommendations.manage` (and `work_orders.manage` to create a work order) |
+| `POST /analytics/optimization` | `{site_id?, machine_ids?, weights, start?, end?}`: baseline vs optimised (simulated) for ≤ 12 machines with the milestone-6 optimiser, beside measured power; needs `simulations.run`. Nothing is sent to any machine |
+| `GET /analytics/report` · `/report.csv` | Energy, operations, insights and open recommendations in one payload, for the printable report; long-format CSV |

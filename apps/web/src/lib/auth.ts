@@ -38,6 +38,7 @@ export const PERMISSIONS = [
   "users.invite",
   "audit.read",
   "simulations.run",
+  "recommendations.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -59,6 +60,7 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   "users.invite": "Invite and manage people with lower roles on own sites",
   "audit.read": "Read the audit log",
   "simulations.run": "Run what-if simulations and save runs",
+  "recommendations.manage": "Accept, reject and complete analytics recommendations",
 };
 
 export type SiteAccess = {
