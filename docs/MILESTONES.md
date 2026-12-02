@@ -288,4 +288,9 @@ Details: [ml/README.md](../ml/README.md).
 ### Also fixed
 - `test_adwin_streams_raise_drift_events` used a fixed date that fell outside the API's
   30-day window from 2026-12-01; it now uses a date relative to today.
+- Anomaly training crashed when a machine type's validation life held no normal minutes
+  (seen in the CI end-to-end run, where not every historian reading is stored before training,
+  so a gap can split off a worn fragment as the validation life). Such types are now skipped,
+  like types with too little training data. Regression test added. CI E2E runs fit different
+  machine types from run to run for the same reason (PR #5 loaded 34,945 of 35,974 readings).
 

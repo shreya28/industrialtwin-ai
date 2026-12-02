@@ -263,6 +263,23 @@ def test_machine_type_with_too_little_normal_data_is_skipped_not_fatal() -> None
     assert result is not None and result.status == "uncertain"
 
 
+def test_validation_life_without_normal_minutes_is_skipped_not_fatal() -> None:
+    """Regression (CI e2e): a validation life existed but held no normal minutes (a worn
+    fragment), and fitting the thresholds crashed on zero rows."""
+    from industrialtwin_ml.data import split_lives
+
+    rich = [make_history(f"PMP-{i}", "pump", seed=i, lives=6, faults=KNOWN) for i in (1, 2)]
+    worn = make_history("GBX-1", "gearbox", seed=9, lives=8)
+    lives = split_lives(worn.readings)
+    # 8 lives: 2 test, 1 validation (the 6th), 5 train with enough normal minutes.
+    lives[5] = lives[5].assign(sim_health=0.6)  # the validation life: worn throughout
+    worn.readings = pd.concat(lives)
+    bundle = train([*rich, worn], algorithms=("random_forest",), stride=15)
+    layer = bundle["anomaly"]
+    assert "gearbox" in layer["evaluation"]["skipped_machine_types"]
+    assert "pump" in layer["models"]
+
+
 def test_rapid_transient_reaches_the_assessment_but_not_the_predictions(
     predictor: Predictor,
 ) -> None:
