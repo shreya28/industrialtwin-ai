@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     # Milestone 5: PSI/KS drift checks against the training references.
     drift_interval_s: float = Field(default=900.0, ge=60, le=24 * 3_600)
 
+    # --- Digital twin (milestone 6) ---
+    # Nameplate data of the machines (the simulator's fleet.json). Without it the simulation
+    # lab endpoints return 503. RL policies are read from <MODEL_DIR>/rl/<machine>/.
+    fleet_file: str | None = None
+
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
 

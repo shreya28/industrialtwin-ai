@@ -38,8 +38,8 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
-    "machine_anomalies, drift_events, machine_predictions, machine_states, machine_readings, "
-    "sensor_readings, sensors, assets, sites"
+    "simulation_runs, machine_anomalies, drift_events, machine_predictions, machine_states, "
+    "machine_readings, sensor_readings, sensors, assets, sites"
 )
 
 

@@ -9,6 +9,7 @@ from app.api.v1.routes import (
     machines,
     predictions,
     sensors,
+    simulations,
     simulator,
     sites,
 )
@@ -23,4 +24,5 @@ api_router.include_router(predictions.router)
 api_router.include_router(intelligence.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(simulator.router)
+api_router.include_router(simulations.router)
 api_router.include_router(live.router)

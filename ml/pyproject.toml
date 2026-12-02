@@ -25,9 +25,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3", "ruff>=0.8", "mypy>=1.13", "pandas-stubs>=2.2"]
+# Training the reinforcement-learning control agents (twin/rl.py). Inference needs only numpy.
+rl = ["stable-baselines3>=2.4", "gymnasium>=1.0", "torch>=2.4"]
 
 [project.scripts]
 industrialtwin-train = "industrialtwin_ml.train:main"
+industrialtwin-rl = "industrialtwin_ml.twin.rl:main"
 industrialtwin-models = "industrialtwin_ml.adapt:main"
 
 [tool.setuptools.packages.find]
