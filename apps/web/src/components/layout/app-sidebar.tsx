@@ -1,10 +1,16 @@
 import Link from "next/link";
 import {
   Activity,
+  BarChart3,
+  Bot,
   Boxes,
+  Cable,
   BrainCircuit,
+  Factory,
   FlaskConical,
   LayoutDashboard,
+  Settings,
+  Siren,
   ScanSearch,
   SlidersHorizontal,
   Wrench,
@@ -22,6 +28,7 @@ export type NavItem = {
 };
 
 export const NAV: NavItem[] = [
+  { label: "Fleet", href: "/fleet", icon: Factory, available: true },
   { label: "Overview", href: "/", icon: LayoutDashboard, available: true },
   { label: "Digital Twin", href: "/twin", icon: Boxes, available: true },
   { label: "Monitoring", href: "/monitoring", icon: Activity, available: true },
@@ -29,7 +36,12 @@ export const NAV: NavItem[] = [
   { label: "AI Insights", href: "/insights", icon: BrainCircuit, available: true },
   { label: "Anomalies", href: "/anomalies", icon: ScanSearch, available: true },
   { label: "Simulation Lab", href: "/simulation", icon: FlaskConical, available: true },
-  { label: "Maintenance", href: "/maintenance", icon: Wrench, available: false },
+  { label: "Operations", href: "/operations", icon: Siren, available: true },
+  { label: "Maintenance", href: "/maintenance", icon: Wrench, available: true },
+  { label: "Analytics", href: "/analytics", icon: BarChart3, available: true },
+  { label: "Copilot", href: "/copilot", icon: Bot, available: true },
+  { label: "Integrations", href: "/integrations", icon: Cable, available: true },
+  { label: "Settings", href: "/settings", icon: Settings, available: true },
 ];
 
 export function AppSidebar({ activeHref }: { activeHref: string }) {

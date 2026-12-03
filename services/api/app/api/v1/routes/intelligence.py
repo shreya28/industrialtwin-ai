@@ -13,9 +13,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from industrialtwin_ml import adapt, registry
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 
+from app.api.access import Access, AccessDep, scoped_asset
 from app.api.deps import SessionDep
+from app.auth.permissions import Permission
 from app.models import Asset, DriftEvent, MachineAnomaly
 from app.schemas.intelligence import (
     AnomalyAssessmentOut,
@@ -48,14 +50,24 @@ RULES = [
 ]
 
 
-async def _tags(session: SessionDep) -> dict[uuid.UUID, str]:
-    return {a: t for a, t in (await session.execute(select(Asset.id, Asset.tag))).all()}
+async def _tags(session: SessionDep, sites: frozenset[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Tags of the machines on these sites (the caller's machines)."""
+    rows = await session.execute(select(Asset.id, Asset.tag).where(Asset.site_id.in_(sites)))
+    return {a: t for a, t in rows.all()}
 
 
 def _episode(ep: MachineAnomaly, tags: dict[uuid.UUID, str]) -> AnomalyEpisodeOut:
     out = AnomalyEpisodeOut.model_validate(ep)
     out.machine_tag = tags.get(ep.asset_id)
     return out
+
+
+def _drift_visible(access: Access, tags: dict[uuid.UUID, str]) -> ColumnElement[bool]:
+    """Drift on the caller's machines; model-wide drift (no machine) for platform admins."""
+    mine = DriftEvent.asset_id.in_(tags)
+    if access.can(Permission.PLATFORM_CONTROL):
+        return or_(mine, DriftEvent.asset_id.is_(None))
+    return mine
 
 
 def _since(hours: int) -> datetime:
@@ -68,14 +80,19 @@ def _since(hours: int) -> datetime:
 @router.get("/anomalies", response_model=list[AnomalyEpisodeOut])
 async def list_anomalies(
     session: SessionDep,
+    access: AccessDep,
     machine_id: uuid.UUID | None = None,
+    site_id: uuid.UUID | None = None,
     severity: Severity | None = None,
     status_: Annotated[Status | None, Query(alias="status")] = None,
     hours: Annotated[int, Query(ge=1, le=24 * 30)] = 24,
     limit: Annotated[int, Query(ge=1, le=1_000)] = 200,
 ) -> list[AnomalyEpisodeOut]:
     """Anomaly episodes that started in the last ``hours``, newest first."""
-    query = select(MachineAnomaly).where(MachineAnomaly.started_at >= _since(hours))
+    tags = await _tags(session, access.site_scope(site_id))
+    query = select(MachineAnomaly).where(
+        MachineAnomaly.started_at >= _since(hours), MachineAnomaly.asset_id.in_(tags)
+    )
     if machine_id is not None:
         query = query.where(MachineAnomaly.asset_id == machine_id)
     if severity is not None:
@@ -85,14 +102,17 @@ async def list_anomalies(
     rows = (
         await session.scalars(query.order_by(MachineAnomaly.started_at.desc()).limit(limit))
     ).all()
-    tags = await _tags(session)
     return [_episode(ep, tags) for ep in rows]
 
 
 @router.get("/anomalies/latest", response_model=list[AnomalyAssessmentOut])
-async def latest_assessments(runtime: RuntimeDep) -> list[AnomalyAssessmentOut]:
+async def latest_assessments(
+    runtime: RuntimeDep, session: SessionDep, access: AccessDep, site_id: uuid.UUID | None = None
+) -> list[AnomalyAssessmentOut]:
     """The latest assessment of every machine (from the last prediction cycle)."""
-    items = runtime.predictions.intelligence.latest.values()
+    mine = await _tags(session, access.site_scope(site_id))
+    latest = runtime.predictions.intelligence.latest
+    items = [v for k, v in latest.items() if k in mine]
     return sorted(
         (AnomalyAssessmentOut.model_validate(i) for i in items), key=lambda a: a.machine_tag
     )
@@ -102,21 +122,31 @@ async def latest_assessments(runtime: RuntimeDep) -> list[AnomalyAssessmentOut]:
 async def anomaly_summary(
     session: SessionDep,
     runtime: RuntimeDep,
+    access: AccessDep,
     hours: Annotated[int, Query(ge=1, le=24 * 30)] = 24,
+    site_id: uuid.UUID | None = None,
 ) -> AnomalySummary:
     since = _since(hours)
+    tags = await _tags(session, access.site_scope(site_id))
     episodes = (
-        await session.scalars(select(MachineAnomaly).where(MachineAnomaly.started_at >= since))
+        await session.scalars(
+            select(MachineAnomaly).where(
+                MachineAnomaly.started_at >= since, MachineAnomaly.asset_id.in_(tags)
+            )
+        )
     ).all()
     drift = await session.scalar(
-        select(func.count()).select_from(DriftEvent).where(DriftEvent.detected_at >= since)
+        select(func.count())
+        .select_from(DriftEvent)
+        .where(DriftEvent.detected_at >= since, _drift_visible(access, tags))
     )
-    tags = await _tags(session)
     open_assets = {ep.asset_id for ep in episodes if ep.ended_at is None}
     open_assets |= set(
         (
             await session.scalars(
-                select(MachineAnomaly.asset_id).where(MachineAnomaly.ended_at.is_(None))
+                select(MachineAnomaly.asset_id).where(
+                    MachineAnomaly.ended_at.is_(None), MachineAnomaly.asset_id.in_(tags)
+                )
             )
         ).all()
     )
@@ -161,11 +191,10 @@ async def machine_anomalies(
     machine_id: uuid.UUID,
     session: SessionDep,
     runtime: RuntimeDep,
+    access: AccessDep,
     hours: Annotated[int, Query(ge=1, le=24 * 30)] = 24,
 ) -> MachineAnomaliesOut:
-    asset = await session.get(Asset, machine_id)
-    if asset is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
+    asset = await scoped_asset(session, access, machine_id)
     rows = (
         await session.scalars(
             select(MachineAnomaly)
@@ -189,18 +218,21 @@ async def machine_anomalies(
 @router.get("/drift/events", response_model=list[DriftEventOut])
 async def drift_events(
     session: SessionDep,
+    access: AccessDep,
     machine_id: uuid.UUID | None = None,
     kind: Annotated[str | None, Query(max_length=32)] = None,
     hours: Annotated[int, Query(ge=1, le=24 * 30)] = 24,
     limit: Annotated[int, Query(ge=1, le=1_000)] = 200,
 ) -> list[DriftEventOut]:
-    query = select(DriftEvent).where(DriftEvent.detected_at >= _since(hours))
+    tags = await _tags(session, access.site_ids)
+    query = select(DriftEvent).where(
+        DriftEvent.detected_at >= _since(hours), _drift_visible(access, tags)
+    )
     if machine_id is not None:
         query = query.where(DriftEvent.asset_id == machine_id)
     if kind is not None:
         query = query.where(DriftEvent.kind == kind)
     rows = (await session.scalars(query.order_by(DriftEvent.detected_at.desc()).limit(limit))).all()
-    tags = await _tags(session)
     out = []
     for ev in rows:
         item = DriftEventOut.model_validate(ev)
@@ -240,7 +272,10 @@ async def model_versions(runtime: RuntimeDep) -> RegistryOut:
 
 
 @router.post("/models/{version}/promote", response_model=RegistryOut)
-async def promote_model(version: str, body: RegistryAction, runtime: RuntimeDep) -> RegistryOut:
+async def promote_model(
+    version: str, body: RegistryAction, runtime: RuntimeDep, access: AccessDep
+) -> RegistryOut:
+    access.require(Permission.PLATFORM_CONTROL)
     """Serve a candidate that passed every evaluation gate (409 otherwise)."""
     try:
         registry.promote(_model_dir(runtime), version, body.reason)
@@ -251,7 +286,10 @@ async def promote_model(version: str, body: RegistryAction, runtime: RuntimeDep)
 
 
 @router.post("/models/rollback", response_model=RegistryOut)
-async def rollback_model(body: RegistryAction, runtime: RuntimeDep) -> RegistryOut:
+async def rollback_model(
+    body: RegistryAction, runtime: RuntimeDep, access: AccessDep
+) -> RegistryOut:
+    access.require(Permission.PLATFORM_CONTROL)
     """Return to the previous champion (409 when there is none)."""
     try:
         registry.rollback(_model_dir(runtime), body.reason)

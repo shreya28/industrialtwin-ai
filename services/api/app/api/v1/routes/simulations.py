@@ -13,7 +13,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from industrialtwin_common.messages import Scenario
 from industrialtwin_ml.twin.control import (
     demand_following,
@@ -33,7 +33,9 @@ from industrialtwin_ml.twin.whatif import (
 )
 from sqlalchemy import select
 
-from app.api.deps import SessionDep, get_or_404
+from app.api.access import Access, AccessDep, scoped_asset
+from app.api.deps import SessionDep
+from app.auth.permissions import Permission
 from app.ml.twin import (
     SIMULATED_NOTE,
     MachineContext,
@@ -55,18 +57,26 @@ from app.schemas.simulation import (
     WhatIfRequest,
     WhatIfResult,
 )
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep, TelemetryRuntime
 
 router = APIRouter(prefix="/simulations", tags=["simulation lab"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 
 def _twin(runtime: TelemetryRuntime) -> TwinService:
     return runtime.twin
 
 
-async def _context(session: SessionDep, twin: TwinService, machine_id: uuid.UUID) -> MachineContext:
-    asset = await get_or_404(session, Asset, machine_id)
+async def _context(
+    session: SessionDep,
+    access: Access,
+    twin: TwinService,
+    machine_id: uuid.UUID,
+    *,
+    run: bool = False,
+) -> MachineContext:
+    asset = await scoped_asset(session, access, machine_id)
+    if run:
+        access.require(Permission.SIMULATIONS_RUN, asset.site_id)
     try:
         return await twin.context(session, asset)
     except TwinUnavailableError as exc:
@@ -104,12 +114,12 @@ def _unprocessable(exc: Exception) -> HTTPException:
 
 @router.get("/machines/{machine_id}/parameters", response_model=MachineParameters)
 async def machine_parameters(
-    machine_id: uuid.UUID, session: SessionDep, runtime: RuntimeDep
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep, runtime: RuntimeDep
 ) -> MachineParameters:
     """What the twin can change for this machine, its nameplate data, and the operating
     point and health a simulation starts from (with where each came from)."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, machine_id)
+    ctx = await _context(session, access, twin, machine_id)
     spec = ctx.spec
     return MachineParameters(
         note=SIMULATED_NOTE,
@@ -153,13 +163,13 @@ def _what_if_headline(result: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/what-if", response_model=WhatIfResult)
 async def run_what_if(
-    body: WhatIfRequest, session: SessionDep, runtime: RuntimeDep
+    body: WhatIfRequest, session: SessionDep, access: AccessDep, runtime: RuntimeDep
 ) -> WhatIfResult:
     """Simulate the machine at the current (or given) operating point and at a modified one,
     from the same steady state with the same noise, and compare the outcomes. Optionally
     inject an abnormal condition. Set ``save`` to keep the run for later comparison."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, body.machine_id)
+    ctx = await _context(session, access, twin, body.machine_id, run=True)
     baseline = _point(body.baseline) if body.baseline else ctx.current
     modified = _point(body.modified)
     health = body.start_health if body.start_health is not None else ctx.health
@@ -253,14 +263,14 @@ async def _optimize(
 
 @router.post("/optimize", response_model=OptimizeResult)
 async def run_optimize(
-    body: OptimizeRequest, session: SessionDep, runtime: RuntimeDep
+    body: OptimizeRequest, session: SessionDep, access: AccessDep, runtime: RuntimeDep
 ) -> OptimizeResult:
     """Search the operating points the twin allows for the best trade-off between energy,
     health stress, energy per unit of output and downtime risk, subject to meeting the
     demand inside every warning limit. Returns the Pareto front, the chosen point and
     explained recommendations (simulated; nothing is applied to the machine)."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, body.machine_id)
+    ctx = await _context(session, access, twin, body.machine_id, run=True)
     current = _point(body.current) if body.current else ctx.current
     health = body.start_health if body.start_health is not None else ctx.health
     try:
@@ -317,13 +327,14 @@ async def run_optimize(
 async def machine_recommendations(
     machine_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     runtime: RuntimeDep,
     demand_pct: Annotated[float | None, Query(gt=0, le=100)] = None,
 ) -> Recommendations:
     """Recommendations for the machine's current operating point with equal objective
     weights: keep it, or what to change, why, and the simulated effect."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, machine_id)
+    ctx = await _context(session, access, twin, machine_id)
     demand, result, version = await _optimize(
         ctx,
         twin,
@@ -349,11 +360,13 @@ async def machine_recommendations(
 
 
 @router.get("/machines/{machine_id}/rl", response_model=RlReport)
-async def rl_report(machine_id: uuid.UUID, session: SessionDep, runtime: RuntimeDep) -> RlReport:
+async def rl_report(
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep, runtime: RuntimeDep
+) -> RlReport:
     """The trained RL control agent's report: training settings and its measured evaluation
     against the conventional baselines on held-out simulated shifts."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, machine_id)
+    ctx = await _context(session, access, twin, machine_id)
     report = twin.rl_report(ctx.asset.tag)
     if report is None:
         raise HTTPException(
@@ -370,13 +383,14 @@ async def rl_report(machine_id: uuid.UUID, session: SessionDep, runtime: Runtime
 async def rl_episode(
     machine_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     runtime: RuntimeDep,
     seed: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ) -> RlReport:
     """Run the trained agent and both baselines on one simulated 8-hour shift (same demand
     profile and noise for all three) and return the traces and totals."""
     twin = _twin(runtime)
-    ctx = await _context(session, twin, machine_id)
+    ctx = await _context(session, access, twin, machine_id, run=True)
     policy = twin.rl_policy(ctx.asset.tag)
     if policy is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No RL policy trained for this machine")
@@ -457,6 +471,7 @@ def _summary(run: SimulationRun, tag: str | None) -> SimulationRunSummary:
 @router.get("/runs", response_model=list[SimulationRunSummary])
 async def list_runs(
     session: SessionDep,
+    access: AccessDep,
     machine_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[SimulationRunSummary]:
@@ -464,6 +479,7 @@ async def list_runs(
     query = (
         select(SimulationRun, Asset.tag)
         .join(Asset, Asset.id == SimulationRun.asset_id)
+        .where(access.site_filter(Asset.site_id))
         .order_by(SimulationRun.created_at.desc())
         .limit(limit)
     )
@@ -473,10 +489,19 @@ async def list_runs(
     return [_summary(run, tag) for run, tag in rows]
 
 
+async def _run(
+    session: SessionDep, access: Access, run_id: uuid.UUID
+) -> tuple[SimulationRun, Asset]:
+    run = await session.get(SimulationRun, run_id)
+    asset = await session.get(Asset, run.asset_id) if run else None
+    if run is None or asset is None or asset.site_id not in access.sites:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "SimulationRun not found")
+    return run, asset
+
+
 @router.get("/runs/{run_id}", response_model=SimulationRunOut)
-async def get_run(run_id: uuid.UUID, session: SessionDep) -> SimulationRunOut:
-    run = await get_or_404(session, SimulationRun, run_id)
-    asset = await session.get(Asset, run.asset_id)
+async def get_run(run_id: uuid.UUID, session: SessionDep, access: AccessDep) -> SimulationRunOut:
+    run, asset = await _run(session, access, run_id)
     return SimulationRunOut(
         **_summary(run, asset.tag if asset else None).model_dump(),
         parameters=run.parameters,
@@ -485,9 +510,10 @@ async def get_run(run_id: uuid.UUID, session: SessionDep) -> SimulationRunOut:
 
 
 @router.delete("/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_run(run_id: uuid.UUID, session: SessionDep) -> Response:
+async def delete_run(run_id: uuid.UUID, session: SessionDep, access: AccessDep) -> Response:
     """Delete a saved simulation run (simulation data only; no telemetry is touched)."""
-    run = await get_or_404(session, SimulationRun, run_id)
+    run, asset = await _run(session, access, run_id)
+    access.require(Permission.SIMULATIONS_RUN, asset.site_id)
     await session.delete(run)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

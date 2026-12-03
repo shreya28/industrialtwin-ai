@@ -1,8 +1,10 @@
+import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from app.api.access import AccessDep
 from app.api.deps import SessionDep
 from app.models import MachineState
 from app.schemas.telemetry import DashboardOverview, IngestStatsOut, SimulatorSummary, StateCounts
@@ -14,9 +16,15 @@ RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 
 @router.get("/overview", response_model=DashboardOverview)
-async def overview(session: SessionDep, runtime: RuntimeDep) -> DashboardOverview:
-    """Fleet totals computed from stored states and each machine's latest reading."""
-    rows = await machine_rows(session)
+async def overview(
+    session: SessionDep,
+    runtime: RuntimeDep,
+    access: AccessDep,
+    site_id: uuid.UUID | None = None,
+) -> DashboardOverview:
+    """Totals for the caller's machines (one site, or all of theirs) from stored states and
+    each machine's latest reading."""
+    rows = await machine_rows(session, site_ids=access.site_scope(site_id))
     counts = StateCounts()
     for row in rows:
         state = row.effective_state.value

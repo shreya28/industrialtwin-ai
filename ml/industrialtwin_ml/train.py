@@ -282,7 +282,8 @@ def train(
     split = split_by_life(lives)
     if not split.train or not split.validation or not split.test:
         raise SystemExit(
-            "not enough labelled history: need >= 3 lives per machine (run the historian first)"
+            "not enough labelled history: need >= 4 lives per machine for train, validation "
+            "and test (run the historian first)"
         )
     frames = {k: stack(getattr(split, k), stride) for k in ("train", "validation", "test")}
     limits = {h.machine_id: h.limits for h in histories}

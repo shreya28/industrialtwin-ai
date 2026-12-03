@@ -6,6 +6,8 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { MachineAnomalies } from "@/components/anomalies/machine-anomalies";
+import { DiagnosisPanel } from "@/components/copilot/diagnosis-panel";
+import { MachineOperationsSection } from "@/components/operations/machine-operations";
 import { MachineInsight } from "@/components/predictions/machine-insight";
 import { MachineRecommendations } from "@/components/simulation/machine-recommendations";
 import { ConnectionPill } from "@/components/telemetry/connection-pill";
@@ -179,6 +181,8 @@ export function MachinePageView() {
         </div>
       </header>
 
+      <DiagnosisPanel machineId={machine.id} />
+
       <section
         aria-label="Current values"
         className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8"
@@ -207,7 +211,21 @@ export function MachinePageView() {
       </section>
 
       <section
-        className="rounded-lg border border-border bg-card/70 p-4"
+        id="operations"
+        className="scroll-mt-20 rounded-lg border border-border bg-card/70 p-4"
+        aria-label="Alerts, incidents and maintenance"
+      >
+        <h3 className="text-sm font-semibold">Alerts, incidents &amp; maintenance</h3>
+        <p className="mb-3 text-[11px] text-muted-foreground">
+          Raised automatically from sensor limits, predictions and anomaly detection; see
+          Operations and Maintenance for the full lists.
+        </p>
+        <MachineOperationsSection machineId={id} />
+      </section>
+
+      <section
+        id="predictions"
+        className="scroll-mt-20 rounded-lg border border-border bg-card/70 p-4"
         aria-label="AI predictions"
       >
         <h3 className="text-sm font-semibold">AI predictions</h3>
@@ -224,7 +242,8 @@ export function MachinePageView() {
       </section>
 
       <section
-        className="rounded-lg border border-border bg-card/70 p-4"
+        id="anomalies"
+        className="scroll-mt-20 rounded-lg border border-border bg-card/70 p-4"
         aria-label="Anomaly detection"
       >
         <h3 className="text-sm font-semibold">Anomaly detection</h3>

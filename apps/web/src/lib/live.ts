@@ -9,6 +9,7 @@ import type {
   Prediction,
   SimulatorStatus,
 } from "@/lib/api";
+import { UNAUTHORIZED_EVENT } from "@/lib/api";
 import { config } from "@/lib/config";
 
 /** Events from GET /api/v1/ws/live (services/api/app/api/v1/routes/live.py). */
@@ -24,7 +25,7 @@ export type ReadingItem = {
 };
 
 export type LiveEvent =
-  | { type: "hello"; simulator: SimulatorStatus | null }
+  | { type: "hello"; simulator: SimulatorStatus | null; sites?: string[] }
   | { type: "readings"; items: ReadingItem[] }
   | {
       type: "state";
@@ -38,6 +39,10 @@ export type LiveEvent =
   | { type: "predictions"; items: Prediction[] }
   | { type: "anomalies"; items: AnomalyAssessment[] }
   | { type: "drift"; items: { kind: string; feature: string | null }[] }
+  // Milestone 8: the server reduces every event to the caller's sites; these two are bare
+  // "something changed, refetch" signals (counts and recipient lists are not sent).
+  | { type: "alerts" }
+  | { type: "notifications" }
   | { type: "heartbeat"; time: string };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting";
@@ -84,8 +89,10 @@ export function useLiveStream(onEvent: (event: LiveEvent) => void): ConnectionSt
           // ignore malformed frames
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         if (closed) return;
+        // 1008 = the server refused or ended the session: let the app return to sign-in.
+        if (ev.code === 1008) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
         setState("reconnecting");
         timer = setTimeout(connect, reconnectDelayMs(attempt++));
       };

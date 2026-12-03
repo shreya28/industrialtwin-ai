@@ -42,4 +42,13 @@ USER appuser
 ENV MODEL_DIR=/models
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Readiness, not just liveness: the database must answer and be at the migration head.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=4)"
+# One worker per container: live WebSocket fan-out and the background jobs are in-process
+# (see docs/DEPLOYMENT.md, Known limitations). The app writes its own access log with
+# request IDs, so uvicorn's is off. Behind a reverse proxy set FORWARDED_ALLOW_IPS so client
+# addresses come from X-Forwarded-For. On SIGTERM uvicorn stops accepting connections and
+# gives in-flight requests 20 s; the lifespan then flushes queued readings.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--no-access-log", "--timeout-graceful-shutdown", "20"]

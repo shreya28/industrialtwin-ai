@@ -39,6 +39,10 @@ class MqttSettings:
     clean_session: bool = True
     min_backoff_s: float = 1.0
     max_backoff_s: float = 30.0
+    # Verify the broker's certificate against the system CAs (or ``tls_ca_file``) and
+    # encrypt the connection.
+    tls: bool = False
+    tls_ca_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,8 @@ class MqttService:
         self._client: aiomqtt.Client | None = None
         self._connected = asyncio.Event()
         self.connect_count = 0
+        #: Why the last connection attempt failed or dropped (cleared on connect).
+        self.last_error: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -111,6 +117,7 @@ class MqttService:
             keepalive=s.keepalive_s,
             will=will,
             clean_session=s.clean_session,
+            tls_params=aiomqtt.TLSParameters(ca_certs=s.tls_ca_file) if s.tls else None,
         )
 
     async def run(self) -> None:
@@ -124,6 +131,7 @@ class MqttService:
                     for topic, qos in self._subscriptions:
                         await client.subscribe(topic, qos=qos)
                     self.connect_count += 1
+                    self.last_error = None
                     self._connected.set()
                     backoff = s.min_backoff_s
                     logger.info(
@@ -140,6 +148,7 @@ class MqttService:
                 # aiomqtt only leaves the loop above by raising; treat a clean exit as a drop.
                 logger.warning("MQTT message stream ended; reconnecting")
             except aiomqtt.MqttError as exc:
+                self.last_error = str(exc) or type(exc).__name__
                 logger.warning(
                     "MQTT connection to %s:%d lost or refused (%s); retrying in %.1fs",
                     s.host,

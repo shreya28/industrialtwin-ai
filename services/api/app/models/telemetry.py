@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, String, Uuid, func
+from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Index, String, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +20,11 @@ class MachineReading(Base):
     """
 
     __tablename__ = "machine_readings"
+    __table_args__ = (
+        # Milestone 9: finds readings that arrived since the last analytics rollup. BRIN
+        # suits insert-ordered time stamps and stays tiny on a large table.
+        Index("ix_machine_readings_received_at", "received_at", postgresql_using="brin"),
+    )
 
     asset_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("assets.id", ondelete="RESTRICT"), primary_key=True

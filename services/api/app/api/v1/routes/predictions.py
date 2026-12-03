@@ -8,12 +8,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from industrialtwin_ml.config import RISK_HORIZON_H, RUL_CAP_H
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 
+from app.api.access import Access, AccessDep, asset_site_ids, scoped_asset
 from app.api.deps import SessionDep
+from app.auth.permissions import Permission
 from app.core.config import get_settings
 from app.ml.service import PredictionService, PredictionsUnavailableError
 from app.ml.views import to_out
@@ -26,10 +28,9 @@ from app.schemas.prediction import (
     RunPredictionsRequest,
     RunPredictionsResult,
 )
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep, TelemetryRuntime
 
 router = APIRouter(tags=["predictions"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
 
 EVALUATION_NOTE = (
     "Metrics are measured on held-out synthetic run-to-failure histories produced by this "
@@ -47,11 +48,8 @@ def _stale(p: MachinePrediction) -> bool:
     return datetime.now(UTC) - p.created_at > 3 * interval
 
 
-async def _asset(session: SessionDep, machine_id: uuid.UUID) -> Asset:
-    asset = await session.get(Asset, machine_id)
-    if asset is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Machine not found")
-    return asset
+async def _asset(session: SessionDep, access: Access, machine_id: uuid.UUID) -> Asset:
+    return await scoped_asset(session, access, machine_id)
 
 
 async def _latest(session: SessionDep, asset: Asset) -> MachinePrediction:
@@ -99,10 +97,15 @@ async def current_model(runtime: RuntimeDep) -> ModelInfo:
 
 @router.post("/predictions/run", response_model=RunPredictionsResult)
 async def run_predictions(
-    runtime: RuntimeDep, body: RunPredictionsRequest | None = None
+    runtime: RuntimeDep,
+    session: SessionDep,
+    access: AccessDep,
+    body: RunPredictionsRequest | None = None,
 ) -> RunPredictionsResult:
     """Predict now (instead of waiting for the periodic run) and store the results.
-    Machines without at least 30 minutes of recent data are skipped."""
+    Machines without at least 30 minutes of recent data are skipped. Deployment-wide, so
+    platform admins only; the result lists the caller's machines."""
+    access.require(Permission.PLATFORM_CONTROL)
     service = _service(runtime)
     try:
         made = await service.run(body.machine_ids if body else None)
@@ -110,22 +113,27 @@ async def run_predictions(
     except PredictionsUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     tags = {m.asset_id: m.machine_id for m in runtime.registry.all()}
+    sites = await asset_site_ids(session, {p.asset_id for p in made})
+    mine = [p for p in made if sites.get(p.asset_id) in access.sites]
     return RunPredictionsResult(
         model_version=version,
-        predicted=len(made),
-        items=[to_out(p, tags.get(p.asset_id)) for p in made],
+        predicted=len(mine),
+        items=[to_out(p, tags.get(p.asset_id)) for p in mine],
     )
 
 
 @router.get("/predictions/latest", response_model=list[PredictionOut])
 async def latest_predictions(
     session: SessionDep,
+    access: AccessDep,
     factory_id: Annotated[str | None, Query(max_length=32)] = None,
+    site_id: uuid.UUID | None = None,
 ) -> list[PredictionOut]:
     """The most recent prediction of every machine (machines never predicted are absent)."""
     query = (
         select(MachinePrediction, Asset.tag)
         .join(Asset, Asset.id == MachinePrediction.asset_id)
+        .where(Asset.site_id.in_(access.site_scope(site_id)))
         .ext(distinct_on(MachinePrediction.asset_id))
         .order_by(MachinePrediction.asset_id, MachinePrediction.created_at.desc())
     )
@@ -139,12 +147,13 @@ async def latest_predictions(
 async def machine_predictions(
     machine_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     start: Annotated[datetime | None, Query(description="Inclusive. Default end - 24 h")] = None,
     end: Annotated[datetime | None, Query(description="Exclusive. Default now")] = None,
     limit: Annotated[int, Query(ge=1, le=5_000)] = 1_000,
 ) -> list[PredictionOut]:
     """Prediction history (oldest first)."""
-    asset = await _asset(session, machine_id)
+    asset = await _asset(session, access, machine_id)
     end = end or datetime.now(UTC)
     start = start or end - timedelta(hours=24)
     if start >= end:
@@ -186,9 +195,11 @@ def assess(p: PredictionOut) -> tuple[HealthStatus, str]:
 
 
 @router.get("/machines/{machine_id}/health", response_model=HealthAssessment)
-async def machine_health(machine_id: uuid.UUID, session: SessionDep) -> HealthAssessment:
+async def machine_health(
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep
+) -> HealthAssessment:
     """Health assessment from the latest prediction."""
-    asset = await _asset(session, machine_id)
+    asset = await _asset(session, access, machine_id)
     latest = await _latest(session, asset)
     out = to_out(latest, asset.tag)
     state, summary = assess(out)
@@ -205,10 +216,10 @@ async def machine_health(machine_id: uuid.UUID, session: SessionDep) -> HealthAs
 
 @router.get("/machines/{machine_id}/failure-risk", response_model=FailureRisk)
 async def machine_failure_risk(
-    machine_id: uuid.UUID, session: SessionDep, runtime: RuntimeDep
+    machine_id: uuid.UUID, session: SessionDep, access: AccessDep, runtime: RuntimeDep
 ) -> FailureRisk:
     """Risk score (0..1, not a calibrated probability) for failure within 24 h."""
-    asset = await _asset(session, machine_id)
+    asset = await _asset(session, access, machine_id)
     latest = await _latest(session, asset)
     try:
         risk_task = runtime.predictions.ensure_model().bundle["tasks"]["failure_risk"]
