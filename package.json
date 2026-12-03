@@ -1,7 +1,7 @@
 {
   "name": "industrialtwin-ai",
   "private": true,
-  "description": "IndustrialTwin AI monorepo — task runner only. Each app keeps its own dependencies.",
+  "description": "IndustrialTwin AI monorepo \u2014 task runner only. Each app keeps its own dependencies.",
   "scripts": {
     "install:all": "npm run install:py && npm --prefix apps/web install && npm --prefix apps/mobile install",
     "install:py": "cd services/api && python3 -m venv .venv && .venv/bin/pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e \".[dev]\" && cd ../simulator && python3 -m venv .venv && .venv/bin/pip install --config-settings editable_mode=compat -e ../../libs/python/industrialtwin-common -e \".[dev]\"",
@@ -17,7 +17,7 @@
     "check:api": "cd services/api && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy app tests && .venv/bin/pytest -q",
     "check:ml": "scripts/check_ml.sh",
     "check:web": "npm --prefix apps/web run lint && npm --prefix apps/web run typecheck && npm --prefix apps/web test",
-    "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck",
+    "check:mobile": "cd apps/mobile && npx expo lint && npm run typecheck && npm test -- --ci",
     "check": "npm run check:common && npm run check:sim && npm run check:api && npm run check:ml && npm run check:web && npm run check:mobile",
     "infra:up": "docker compose up -d db redis mqtt",
     "infra:down": "docker compose down",

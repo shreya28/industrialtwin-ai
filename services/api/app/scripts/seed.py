@@ -13,6 +13,7 @@ from datetime import date
 
 from sqlalchemy import select
 
+from app.auth.service import platform_organization
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import dispose_engine, get_session
@@ -75,7 +76,9 @@ async def seed() -> bool:
         if existing is not None:
             return False
 
+        org = await platform_organization(session)
         site = Site(
+            organization_id=org.id,
             code=DEMO_SITE_CODE,
             name="Demo plant (sample data)",
             location="Fictional site for development",

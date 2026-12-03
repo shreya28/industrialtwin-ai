@@ -60,3 +60,8 @@ mlruns/
 
 # --- Local Claude Code settings ---
 .claude/settings.local.json
+
+# --- Deployment secrets and backups (milestone 12) ---
+deploy/mosquitto/passwd
+backups/
+local-backups/

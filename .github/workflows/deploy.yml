@@ -1,0 +1,92 @@
+name: Deploy
+
+# Deploys a commit to a server over SSH — only after the CI workflow passed for that exact
+# commit. Failing checks therefore block deployment. Nothing runs until the repository is
+# configured (variable DEPLOY_ENABLED=true and the secrets below in a GitHub Environment);
+# add required reviewers to the "production" environment for a manual approval gate.
+#
+# Secrets (per environment): DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS
+# Variables (per environment): DEPLOY_PATH (checkout on the server), DEPLOY_PROJECT,
+#   DEPLOY_ENV_FILE (path of the env file on the server, relative to DEPLOY_PATH)
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        default: staging
+      ref:
+        description: Commit SHA to deploy (must have passed CI)
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-${{ inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Require a green CI run
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      environment: ${{ steps.pick.outputs.environment }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.ref }}
+          INPUT_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            sha="$INPUT_SHA"; env="$INPUT_ENV"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full commit SHA"; exit 1; }
+            ok="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$sha" \
+                  --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')"
+            [ "$ok" -gt 0 ] || { echo "CI has not passed for $sha; refusing to deploy"; exit 1; }
+          else
+            sha="$RUN_SHA"; env="staging"   # main deploys to staging; production is manual
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "environment=$env" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy to ${{ needs.gate.outputs.environment }}
+    needs: gate
+    runs-on: ubuntu-latest
+    environment: ${{ needs.gate.outputs.environment }}
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          PROJECT: ${{ vars.DEPLOY_PROJECT }}
+          ENV_FILE: ${{ vars.DEPLOY_ENV_FILE }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts   # pinned host key, no TOFU
+          ssh -i ~/.ssh/id_deploy "$USER@$HOST" \
+            "set -euo pipefail; cd '$DEPLOY_PATH' && git fetch --quiet origin && \
+             git checkout --quiet --detach '$SHA' && \
+             ENV_FILE='$ENV_FILE' PROJECT='$PROJECT' scripts/deploy.sh"

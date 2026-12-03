@@ -1,0 +1,115 @@
+# IndustrialTwin AI — production / staging overlay for the base docker-compose.yml.
+#
+#   cp deploy/env.production.example deploy/.env.production   # fill in every value
+#   deploy/mosquitto/make-passwd.sh deploy/.env.production     # broker users (once)
+#   docker compose -p industrialtwin-prod \
+#     -f docker-compose.yml -f deploy/docker-compose.prod.yml \
+#     --env-file deploy/.env.production up -d --build
+#
+# What it changes (see docs/DEPLOYMENT.md):
+# * Only the reverse proxy (Caddy, automatic HTTPS) is published; the database, Redis, the
+#   broker, the API and the web server are reachable on the internal network only.
+# * The browser talks to one origin: https://DOMAIN serves the web app, and /api/* (including
+#   the live WebSocket) is proxied to the API, so cookies stay first-party and CORS is moot.
+# * The MQTT broker requires a username/password and enforces topic ACLs.
+# * The machine simulator is off unless the "simulator" profile is enabled.
+# * Containers restart automatically, cannot gain privileges, and have memory limits.
+
+x-hardening: &hardening
+  restart: always
+  security_opt:
+    - "no-new-privileges:true"
+
+services:
+  db:
+    <<: *hardening
+    ports: !reset []
+    shm_size: 256m
+    deploy:
+      resources:
+        limits:
+          memory: ${DB_MEMORY_LIMIT:-2g}
+
+  redis:
+    <<: *hardening
+    ports: !reset []
+
+  mqtt:
+    <<: *hardening
+    # Not published by default. To accept telemetry from plant gateways, add a TLS listener
+    # (see docs/DEPLOYMENT.md, "Accepting device telemetry") and publish 8883 only.
+    ports: !reset []
+    volumes:
+      - ./infra/mosquitto/mosquitto.prod.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./deploy/mosquitto/passwd:/mosquitto/config/passwd:ro
+      - ./infra/mosquitto/acl.prod:/mosquitto/config/acl:ro
+    healthcheck:
+      # Anonymous publishing is off, so the base healthcheck (mosquitto_pub) cannot work.
+      test: ["CMD", "nc", "-z", "127.0.0.1", "1883"]
+
+  api-init:
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+
+  api:
+    <<: *hardening
+    ports: !reset []
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      # Only the proxy can reach the API (it is not published), so trust its X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: "*"
+      CORS_ORIGINS: https://${DOMAIN:?set DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      WEB_BASE_URL: https://${DOMAIN:?set DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEMORY_LIMIT:-2g}
+
+  simulator:
+    <<: *hardening
+    profiles: ["simulator"]
+
+  web:
+    <<: *hardening
+    ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN:?set DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+    deploy:
+      resources:
+        limits:
+          memory: ${WEB_MEMORY_LIMIT:-512m}
+
+  proxy:
+    image: caddy:2.8.4-alpine
+    <<: *hardening
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+      # Unset: "internal" makes Caddy sign with its own CA (local tests only).
+      ACME_EMAIL: ${ACME_EMAIL:-internal}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  caddy-data:
+  caddy-config:

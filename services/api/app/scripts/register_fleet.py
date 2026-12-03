@@ -17,6 +17,7 @@ from industrialtwin_common.fleet import Fleet, MachineSpec, load_fleet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.service import platform_organization
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import dispose_engine, get_sessionmaker
@@ -47,7 +48,13 @@ class Summary:
 async def _site(session: AsyncSession, fleet: Fleet, summary: Summary) -> Site:
     site = await session.scalar(select(Site).where(Site.code == fleet.factory_id))
     if site is None:
-        site = Site(code=fleet.factory_id, name=fleet.factory_name, timezone=fleet.timezone)
+        org = await platform_organization(session)
+        site = Site(
+            organization_id=org.id,
+            code=fleet.factory_id,
+            name=fleet.factory_name,
+            timezone=fleet.timezone,
+        )
         session.add(site)
         await session.flush()
         summary.site_created = True

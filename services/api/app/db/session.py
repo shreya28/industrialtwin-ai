@@ -5,6 +5,7 @@ the health endpoint reports the real dependency state.
 """
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -23,10 +24,20 @@ def get_engine() -> AsyncEngine:
     global _engine, _sessionmaker
     if _engine is None:
         settings = get_settings()
+        connect_args: dict[str, Any] = {"timeout": settings.dependency_timeout_seconds}
+        if settings.db_statement_timeout_ms:
+            connect_args["server_settings"] = {
+                "statement_timeout": str(settings.db_statement_timeout_ms)
+            }
         _engine = create_async_engine(
             str(settings.database_url),
             pool_pre_ping=True,
-            connect_args={"timeout": settings.dependency_timeout_seconds},
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+            pool_timeout=settings.db_pool_timeout_s,
+            # Recycle connections before typical proxy/firewall idle cut-offs.
+            pool_recycle=1_800,
+            connect_args=connect_args,
         )
         _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine

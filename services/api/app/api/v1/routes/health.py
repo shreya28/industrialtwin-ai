@@ -42,13 +42,16 @@ async def _check_postgres() -> None:
         await conn.execute(text("SELECT 1"))
 
 
+_redis_clients: dict[str, Redis] = {}
+
+
 def _make_redis_check(url: str) -> Callable[[], Awaitable[None]]:
     async def check() -> None:
-        client = Redis.from_url(url)
-        try:
-            await client.ping()
-        finally:
-            await client.aclose()
+        # One pooled client per URL rather than a new connection per health call.
+        client = _redis_clients.get(url)
+        if client is None:
+            client = _redis_clients[url] = Redis.from_url(url)
+        await client.ping()
 
     return check
 

@@ -21,6 +21,8 @@ from industrialtwin_ml.predict import BundleError, Prediction, Predictor, find_b
 from industrialtwin_ml.train import metrics_view
 from sqlalchemy import text
 
+from app.core.observability import ML_INFERENCE
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.ml.intelligence import IntelligenceService, MachineCycle, machine_limits
 from app.ml.views import to_out
@@ -141,12 +143,13 @@ class PredictionService:
             # Model inputs never include ground truth: the predictor ignores sim_health.
             # Ground truth never reaches a model (predictors ignore it too).
             inputs = readings.drop(columns=["sim_health", "sim_scenario"])
-            return MachineCycle(
-                machine=machine,
-                readings=readings,
-                prediction=predictor.predict(inputs, limits, machine.machine_type),
-                assessment=predictor.assess(inputs, limits, machine.machine_type),
-            )
+            with ML_INFERENCE.time():
+                return MachineCycle(
+                    machine=machine,
+                    readings=readings,
+                    prediction=predictor.predict(inputs, limits, machine.machine_type),
+                    assessment=predictor.assess(inputs, limits, machine.machine_type),
+                )
 
         return await asyncio.to_thread(infer)
 
@@ -225,6 +228,7 @@ class PredictionService:
         while True:
             try:
                 made = await self.run()
+                beat("predictions")
                 logger.debug("Stored %d predictions", len(made))
             except PredictionsUnavailableError as exc:
                 logger.debug("Predictions unavailable: %s", exc)
