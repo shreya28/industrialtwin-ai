@@ -40,6 +40,7 @@ import {
   type Priority,
   type Severity,
 } from "@/lib/operations";
+import { AskCopilot } from "@/components/copilot/ask-copilot";
 
 const card = "rounded-lg border border-border bg-card/70 p-4";
 
@@ -244,6 +245,12 @@ export function IncidentView() {
           <span className="font-mono text-sm text-accent">INC-{incident.number}</span>
           <SeverityBadge severity={incident.severity} />
           <StatusChip status={incident.status} />
+          <span className="ml-auto">
+            <AskCopilot
+              context={{ incident_id: incident.id, machine_id: incident.asset_id, page: "incident" }}
+              question={`Summarise INC-${incident.number}: its evidence, linked alerts and work orders, and what to check next.`}
+            />
+          </span>
         </div>
         <h2 className="text-lg font-semibold tracking-tight">{incident.title}</h2>
         <p className="text-xs text-muted-foreground">

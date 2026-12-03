@@ -18,6 +18,7 @@ import {
   useUsers,
 } from "@/components/operations/shared";
 import { useAuth } from "@/components/auth/auth-provider";
+import { AskCopilot } from "@/components/copilot/ask-copilot";
 import { Button } from "@/components/ui/button";
 import {
   ALERT_RULES,
@@ -447,6 +448,13 @@ function AlertRow({
             </Link>
             <span>· {RULE_LABEL[a.rule]}</span>
             <SimulatedChip simulated={a.simulated} />
+            <AskCopilot
+              size="xs"
+              variant="ghost"
+              label="Explain"
+              context={{ alert_id: a.id, machine_id: a.asset_id, page: "alert" }}
+              question={`Why is ${a.machine_tag} raising this ${RULE_LABEL[a.rule].toLowerCase()} alert, and what should I check?`}
+            />
           </div>
         </td>
         <td className="px-3 py-2">

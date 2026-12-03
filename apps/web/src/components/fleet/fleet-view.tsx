@@ -15,6 +15,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { AskCopilot } from "@/components/copilot/ask-copilot";
 import {
   ErrorNote,
   Field,
@@ -234,6 +235,18 @@ export function FleetView() {
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <AskCopilot
+          context={{ page: "fleet", ...(site ? { site_id: site } : {}) }}
+          question="Compare energy consumption across sites for the last 7 days"
+          label="Compare sites with Copilot"
+        />
+        <AskCopilot
+          context={{ page: "fleet", ...(site ? { site_id: site } : {}) }}
+          question="Which machine has the highest failure risk?"
+          label="Highest risk"
+        />
+      </div>
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card/40 p-3">
         <Field label="Site" className="w-48">
           <Select value={site} onChange={(e) => setSite(e.target.value)}>

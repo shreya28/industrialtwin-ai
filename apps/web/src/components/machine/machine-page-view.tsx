@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { MachineAnomalies } from "@/components/anomalies/machine-anomalies";
+import { DiagnosisPanel } from "@/components/copilot/diagnosis-panel";
 import { MachineOperationsSection } from "@/components/operations/machine-operations";
 import { MachineInsight } from "@/components/predictions/machine-insight";
 import { MachineRecommendations } from "@/components/simulation/machine-recommendations";
@@ -179,6 +180,8 @@ export function MachinePageView() {
           ))}
         </div>
       </header>
+
+      <DiagnosisPanel machineId={machine.id} />
 
       <section
         aria-label="Current values"

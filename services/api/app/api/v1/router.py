@@ -7,6 +7,7 @@ from app.api.v1.routes import (
     assets,
     audit,
     auth,
+    copilot,
     dashboard,
     fleet,
     health,
@@ -56,6 +57,7 @@ for module in (
     operations,
     audit,
     analytics,
+    copilot,
 ):
     protected.include_router(module.router)
 api_router.include_router(protected)

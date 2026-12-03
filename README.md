@@ -7,15 +7,21 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 7 — intelligent alerting, incidents and predictive maintenance
+> **Current stage: Milestone 10 — AI Copilot.** People ask questions about their machines,
+> sites and maintenance in plain language. Answers come only from records the user can
+> already see, fetched through permission-checked tools, and each one lists its sources.
+> The Copilot also explains machine diagnoses (facts, predictions and interpretation kept
+> apart) and drafts work orders that a person confirms. It never controls machinery.
+> **Without an LLM API key it answers from records only; no live model has been verified
+> yet.** Milestones 8 and 9 added sign-in, multi-site access control and analytics (below).
+> Builds on **Milestone 7 — intelligent alerting, incidents and predictive maintenance
 > workflows.** An alert engine turns sensor limits, offline machines, sustained failure risk,
 > predicted wear / remaining life and anomaly episodes into deduplicated alerts that escalate,
 > and resolve themselves when the condition clears. People acknowledge alerts, escalate them
 > into incidents (open → acknowledged → investigating → resolved → closed, with assignment,
 > notes and a full timeline), and turn the models' maintenance recommendations into work
 > orders (pending → scheduled → in progress → completed). In-app notifications and an audit log
-> cover every change. **There is no sign-in yet:** the person you "act as" is not
-> authenticated. Email and push notifications are not built.
+> cover every change. Email and push notifications are not built.
 > Builds on **Milestone 6 — digital-twin simulation and optimisation.** The Simulation
 > Lab runs what-if scenarios on a machine's twin, compares them with the current operating
 > point, searches for operating points that balance energy, machine health, efficiency and
@@ -450,6 +456,41 @@ objects. The first rollup run backfills the stored history.
 
 **Settings:** `ANALYTICS_ENABLED`, `ANALYTICS_INTERVAL_S` and `RECOMMENDATION_INTERVAL_S`.
 
+## AI Copilot (milestone 10)
+
+**Copilot** (`/copilot`, plus *Ask Copilot* buttons on the fleet, machine, alert, incident and
+analytics pages) answers questions such as "Which machine has the highest failure risk?",
+"Compare energy consumption across sites for the last 7 days" or "What changed on PMP-101 in
+the last 24 hours?". Design, security and limits are in [docs/COPILOT.md](docs/COPILOT.md).
+
+- **Grounded.**
+  - Answers come from 20 read-only tools that call the existing API as the signed-in user, so
+    roles and sites apply as everywhere else.
+  - Every answer lists its sources (machines, predictions, alerts, incidents, work orders,
+    analytics) with timestamps and links.
+  - It says when data is missing, and flags record numbers it cannot trace to a source.
+- **Explainable diagnosis.** On a machine page, *Diagnose* keeps measured facts, model
+  predictions (with confidence and age) and missing evidence apart. AI interpretation is added
+  only when a model is configured, and is labelled as interpretation.
+- **Maintenance assistant.** Predictive-maintenance and analytics recommendations, with their
+  evidence, are shown beside open work orders. A work order is drafted, reviewed, and created
+  only when the user confirms (and only for roles that may manage work orders).
+- **Charts.** Bar and line charts from the analytics endpoints, with date, site and machine
+  filters and a table view.
+- **Conversations.** Several per user, private to that user, with search, rename, delete and
+  retry. Answers drawn from a site the user can no longer access are withheld.
+- **Usage.** Tokens, latency, errors and estimated cost per user, and per organization for
+  admins. There are per-user request and daily token limits.
+- **Without an API key**, answers list the matching records without interpretation and cost
+  nothing.
+
+**Database migration:** `0010` adds `copilot_conversations`, `copilot_messages` and
+`copilot_usage`. It only adds tables.
+
+**Settings:** `ANTHROPIC_API_KEY` (optional), `COPILOT_ENABLED`, `COPILOT_PROVIDER`,
+`COPILOT_MODEL`, `COPILOT_FAST_MODEL`, `COPILOT_TIMEOUT_S`, `COPILOT_REQUESTS_PER_MINUTE`,
+`COPILOT_DAILY_TOKEN_LIMIT` and more (see [docs/COPILOT.md](docs/COPILOT.md#configuration)).
+
 ## Quality checks
 
 ```bash
@@ -475,7 +516,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 7 | Intelligent alerting, incidents, predictive maintenance work orders, in-app notifications, audit log | ✅ Done (in-app notifications only) |
 | 8 | Multi-site fleet management, organizations, sign-in, role- and site-based access control, append-only audit log | ✅ Done (invitation links, no email) |
 | 9 | Analytics and energy intelligence: rollups, energy and operational KPIs, baseline insights, recommendations, baseline-vs-optimised comparison, CSV and printable reports | ✅ Done (simulated telemetry) |
-| 10 | Real IoT hardware over the same MQTT contract | Planned |
+| 10 | AI Copilot: grounded natural-language answers over permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, charts, conversations, usage and cost tracking, evaluation dataset | ✅ Done (grounded mode verified; no live model run) |
+| 11 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 

@@ -151,3 +151,37 @@ and an invalid range returns 422.
 | `POST /analytics/recommendations/{id}/status` | `{status, note?, create_work_order?}`. Transitions: new → accepted / rejected; accepted → completed / rejected; any other is 409. Needs `recommendations.manage` (and `work_orders.manage` to create a work order) |
 | `POST /analytics/optimization` | `{site_id?, machine_ids?, weights, start?, end?}`: baseline vs optimised (simulated) for ≤ 12 machines with the milestone-6 optimiser, beside measured power; needs `simulations.run`. Nothing is sent to any machine |
 | `GET /analytics/report` · `/report.csv` | Energy, operations, insights and open recommendations in one payload, for the printable report; long-format CSV |
+
+## Copilot API (milestone 10)
+
+Design, configuration, security and limitations: [docs/COPILOT.md](../../docs/COPILOT.md).
+
+All endpoints are under `/api/v1/copilot` and need a session. Conversations belong to their
+owner; anyone else gets 404. Tools call the other `/api/v1` routes as the caller, so every
+answer is limited to the caller's role and sites.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /copilot/status` | Whether a model is configured, provider, models, server-side fallback, limits |
+| `GET /copilot/conversations` | Your conversations, newest first |
+| `POST /copilot/conversations` | `{title?, context?}` → a new conversation |
+| `GET /copilot/conversations/{id}` | Messages with sources, tool calls and charts; answers that drew on a site you can no longer reach are withheld |
+| `PATCH /copilot/conversations/{id}` | `{title}` |
+| `DELETE /copilot/conversations/{id}` | Delete it and its messages |
+| `POST /copilot/conversations/{id}/messages` | `{content, context?}` → the question and the answer (`mode`: `model`, `grounded` or `error`). 429 with `Retry-After` over the per-minute limit |
+| `POST /copilot/conversations/{id}/retry` | Answer the last question again |
+| `POST /copilot/machines/{id}/diagnosis` | Facts, predictions and unavailable evidence kept apart, freshness, evidence coverage, and the model's interpretation when configured |
+| `GET /copilot/maintenance` | `site_id?` / `machine_id?`: predictive recommendations without a work order (with evidence), open analytics recommendations and open work orders |
+| `POST /copilot/maintenance/draft` | Validate a work-order draft; creates nothing. The web app creates the order with `POST /work-orders` after the user confirms |
+| `GET /copilot/usage` | `days` (1–90), `scope=me` or `organization` (needs `org.manage`): requests, tokens, estimated cost, latency, errors by kind and mode |
+
+`context` (all optional, unknown keys refused): `page`, `site_id`, `machine_id`,
+`incident_id`, `alert_id`, `work_order_id`.
+
+**Evaluation:** the 17 cases in `evals/copilot_cases.json` run in grounded mode with the test
+suite. To run them against the configured model (this makes paid API calls):
+
+```bash
+COPILOT_LIVE_EVAL=1 ANTHROPIC_API_KEY=... TEST_DATABASE_URL=... pytest tests/test_copilot.py -k live
+```
+

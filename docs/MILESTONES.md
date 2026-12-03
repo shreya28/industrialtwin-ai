@@ -762,3 +762,135 @@ repository is simulated, and every figure, insight and recommendation says so.
 - Browser checks of the accept/reject flow and of an optimisation run were not repeated here,
   because creating a test account was blocked in this environment. Both flows are covered by
   the API tests.
+
+## Milestone 10 — AI Copilot and natural-language industrial intelligence ✅ (grounded mode verified; no live model run)
+
+Natural-language questions about machines, sites and maintenance, answered only from the
+records the user can already access. Design, configuration, security and limitations are in
+[COPILOT.md](COPILOT.md).
+
+### Copilot
+- **Tools.** 20 read-only tools with Pydantic-validated arguments (extra fields refused). They
+  cover machine status and sensor trends, health and failure risk, health change, anomalies,
+  alerts, incidents, work orders, maintenance recommendations, fleet, energy, operations,
+  insights, charts, simulation recommendations, optimisation comparison, the machine timeline
+  and a work-order draft.
+- **Access.** Every tool calls an existing `/api/v1` route in-process with the caller's own
+  session, so role and site checks are the routes' own. There is no SQL tool, no write tool
+  and nothing that commands machinery.
+- **Agent loop.**
+  - Anthropic Messages API with tools, a tool-call budget, an overall timeout and prompt
+    caching.
+  - Server-side fallback to the provider's default model when the requested one is
+    overloaded. The serving model is recorded.
+  - Provider errors, timeouts and an exhausted daily token budget fall back to grounded mode.
+- **Grounded mode.** Without a key (or as the fallback), a keyword planner runs the same tools
+  and renders their facts, labelled *Records only*.
+- **Grounding check.** INC/WO/AR numbers and machine tags in a model answer that no tool
+  returned (and the user did not type) are flagged.
+- **Prompt injection.** Record text is sanitised, truncated and wrapped as untrusted data in
+  tool results; the system prompt repeats the rule.
+- **Failure risk.** Answers lead with the model's risk level (score against its calibrated
+  threshold), then the raw score. Rankings sort by level first. Found during live
+  verification: the raw scores on the synthetic models reach 88–100 % while the level is still
+  *low*.
+
+### Diagnosis and maintenance
+- **`POST /copilot/machines/{id}/diagnosis`** returns:
+  - measured facts (state, limit breaches, trend, alerts, anomaly episodes);
+  - predictions (health, risk, RUL and anomaly assessment, with confidence and age);
+  - what was unavailable;
+  - freshness and evidence coverage.
+
+  The model's interpretation appears only when a model is configured.
+- **Maintenance assistant (`GET /copilot/maintenance`).** Predictive recommendations without a
+  work order (with evidence), open analytics recommendations and open work orders.
+- **Work orders.** `POST /copilot/maintenance/draft` validates a draft and creates nothing.
+  The order is created through the existing `POST /work-orders` only after the user confirms.
+  Viewers get 403, and duplicates get 409.
+
+### Conversations, usage and limits
+- **Conversations.** Owner-only conversations with titles (from the fast model when
+  configured), rename, delete and retry. Messages store sources, tool calls, charts and the
+  sites used. An answer is withheld on reopening if one of its sites is no longer accessible.
+- **Usage.** `copilot_usage` records, per request:
+  - kind and mode, and the model that served it;
+  - tokens (including cache reads and writes), LLM and tool calls;
+  - latency, estimated cost and the error kind.
+- **Limits.**
+  - Per-user requests per minute: 429 with `Retry-After`.
+  - Daily token budget: once used up, answers switch to grounded mode.
+- **Error counts.** Grounded fallbacks without a key or after the budget is used up are not
+  counted as errors (this was found and fixed during live verification).
+
+### Web
+- **`/copilot`** has three tabs:
+  - **Ask:** conversation list with search, rename and delete; suggestions in the empty state;
+    answers with sources, tool calls, charts (bar or line plus a table) and warnings; retry;
+    a grounded-mode banner.
+  - **Maintenance assistant.**
+  - **Usage.**
+- **Contextual actions:**
+  - a *Diagnose* panel on machine pages;
+  - *Ask Copilot* on the fleet (compare sites, highest risk), incident and analytics pages, and
+    *Explain* on each alert row.
+
+  Each opens `/copilot` with the page context and the question in the URL.
+- **Navigation.** A Copilot entry in the sidebar.
+
+### Migration `0010`
+- Adds `copilot_conversations`, `copilot_messages` and `copilot_usage`. It only adds tables.
+- **Live run:** applied to the local Docker database after a backup
+  (`local-backups/pre-m10-20261203-070424.dump`, verified with `pg_restore -l`: 73 table-data
+  entries).
+
+### Tests
+- **API: 210 passed, 2 skipped**, up from 188 passed, 1 skipped.
+- **`test_copilot.py`: 22 passed, 1 skipped.** It covers:
+  - argument validation, and every tool against a seeded two-site world;
+  - isolation across sites and organizations for model-chosen IDs;
+  - injection text wrapped as data, and no write or command tools;
+  - usage, tokens and cost on the served model, and invented identifiers flagged;
+  - provider failure → grounded, the tool budget, the rate limit and the daily budget;
+  - private conversations and history withheld after access loss; rename, delete and retry;
+  - page context, diagnosis separation and missing evidence;
+  - the maintenance assistant with confirmed creation (403 for a viewer, 409 on a duplicate);
+  - usage scopes, prices, provider configuration, risk ranking by level, and the grounded eval
+    dataset (17 cases).
+- The live-model eval is skipped unless `COPILOT_LIVE_EVAL=1` and a key are set.
+- Ruff, ruff format and mypy `--strict` are clean.
+- **Web: 82 Vitest tests passed** (7 new for the copilot helpers: page context, the answer
+  parser without HTML, in-app links only, usage formatting). `tsc`, ESLint and `next build`
+  are clean.
+- **Other packages:** ML 113 passed; Common 20 passed; Simulator 75 passed — all unchanged.
+
+### Live verification (Docker stack, signed in as a viewer, no API key)
+- `api-init` applied 0010, and `/copilot/status` reported grounded mode.
+- **"Which machine has the highest failure risk?"** gave 10 machines from the latest stored
+  predictions, each with model version, confidence and timestamp, and 10 prediction sources.
+- **"Compare energy consumption across sites"** (from the Fleet button) gave 22,161.2 kWh for
+  PLANT-A over 7 days with 50 % coverage, and a one-bar chart. The viewer only has PLANT-A.
+- **Machine page *Diagnose*** (CMP-301):
+  - state as a fact;
+  - the prediction marked stale with its alarm threshold;
+  - "no anomaly assessment" listed as unavailable;
+  - evidence coverage low.
+- **Maintenance assistant:** 0 predictive and 12 operational recommendations. The page told
+  the viewer that their role can view recommendations but not create work orders.
+- **Usage:** 4 requests, 0 tokens, $0, 0 errors.
+- **Mobile (375 px).** The conversation list overflowed the screen; this was fixed and
+  re-verified.
+- **Not exercised live:** the alert *Explain* and incident buttons, because the viewer's site
+  had no alerts or incidents at the time. They are covered by the tests.
+
+### Known limitations
+- No language model was called: no API key was configured, and paid calls need approval. The
+  model loop is tested with a scripted provider. Answer quality with a real model is
+  unmeasured until the live eval is run.
+- Cost figures are estimates from `COPILOT_PRICES`. The defaults should be checked against the
+  provider's current prices.
+- The grounded planner matches keywords. Unrecognised questions get a fleet overview.
+- The anomaly assessment comes from the API process's in-memory runtime, and is "unavailable"
+  until that process has scored the machine.
+- Conversation search covers titles only.
+- `scripts/e2e_smoke.sh` has no Copilot step yet.

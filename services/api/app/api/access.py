@@ -132,6 +132,11 @@ def _bearer(request: Request) -> str | None:
     return None
 
 
+def request_token(request: Request) -> str | None:
+    """The session token a request carries (bearer header, else the session cookie)."""
+    return _bearer(request) or request.cookies.get(SESSION_COOKIE) or None
+
+
 async def access_from_token(session: AsyncSession, token: str) -> Access | None:
     """Resolve a session token to an Access, or None when it is not valid."""
     now = datetime.now(UTC)

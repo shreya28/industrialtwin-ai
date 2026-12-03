@@ -11,6 +11,7 @@ import { InsightsTab } from "@/components/analytics/insights-tab";
 import { OperationsTab } from "@/components/analytics/operations-tab";
 import { OptimizationTab } from "@/components/analytics/optimization-tab";
 import { CsvButton } from "@/components/analytics/shared";
+import { AskCopilot } from "@/components/copilot/ask-copilot";
 import { ErrorNote, Field, Input, Select } from "@/components/operations/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -273,6 +274,13 @@ export function AnalyticsView() {
           )}
         </nav>
         <div className="flex flex-wrap items-center gap-2">
+          <AskCopilot
+            context={{
+              page: "analytics",
+              ...(site ? { site_id: site } : {}),
+              ...(machine ? { machine_id: machine } : {}),
+            }}
+          />
           {tab === "energy" && <CsvButton kind="energy" params={params} label="Energy CSV" />}
           {tab === "operations" && <CsvButton kind="operations" params={params} label="Operations CSV" />}
           <CsvButton kind="report" params={params} label="Full report CSV" />

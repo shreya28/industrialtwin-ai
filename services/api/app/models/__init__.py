@@ -7,6 +7,13 @@ from app.models.analytics import (
     RecommendationStatus,
 )
 from app.models.asset import Asset
+from app.models.copilot import (
+    AnswerMode,
+    CopilotConversation,
+    CopilotMessage,
+    CopilotRole,
+    CopilotUsage,
+)
 from app.models.enums import (
     METRIC_SENSOR_TYPES,
     AssetStatus,
@@ -47,11 +54,16 @@ __all__ = [
     "AlertSeverity",
     "AlertStatus",
     "AnalyticsJob",
+    "AnswerMode",
     "Asset",
     "AssetStatus",
     "AssetType",
     "AuditLog",
     "AuthSession",
+    "CopilotConversation",
+    "CopilotMessage",
+    "CopilotRole",
+    "CopilotUsage",
     "DriftEvent",
     "Incident",
     "IncidentEvent",

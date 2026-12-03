@@ -619,19 +619,64 @@ Formulas, thresholds and limitations: [ANALYTICS.md](ANALYTICS.md).
   - CSV downloads.
   - `/analytics/report` is a light print layout fed by `GET /analytics/report`.
 
-## 15. Security
+## 15. AI Copilot (milestone 10)
+
+```
+/copilot · machine Diagnose · Ask Copilot buttons
+        │ POST /copilot/conversations/{id}/messages {content, context}
+        ▼
+agent.answer ─▶ LLMProvider (Anthropic Messages API; none → grounded planner)
+        │  tool_use                       ▲ tool_result (labelled untrusted data)
+        ▼                                 │
+run_tool ─ Pydantic args ─▶ InternalApi (in-process ASGI, caller's token) ─▶ existing /api/v1 routes
+        │                                                        (role + site checks unchanged)
+        ▼
+copilot_messages (sources, tool calls, site_ids) · copilot_usage (tokens, latency, cost, errors)
+```
+
+Configuration, security model, evaluation and limitations: [COPILOT.md](COPILOT.md).
+
+- **No new data access.** The 20 tools call the existing machine, prediction, anomaly, alert,
+  incident, work-order, fleet, analytics and simulation endpoints in-process, using the
+  caller's own session. Authorization is therefore the routes' own. There is no SQL and no
+  write tool, and nothing is sent to machinery.
+- **Agent loop** (`app/copilot/agent.py`):
+  - the tool budget is `COPILOT_MAX_TOOL_CALLS`; after that, `tool_choice: none` forces an
+    answer;
+  - the whole loop is bounded by a timeout;
+  - a grounding check flags record identifiers no tool returned;
+  - provider errors, timeouts and an exhausted daily budget fall back to grounded mode.
+- **Grounded mode** (`app/copilot/planner.py`): keyword intent → the same tools → rendered
+  facts. It is used without a key and as the fallback.
+- **Diagnosis** (`app/copilot/diagnosis.py`): facts, predictions and unavailable evidence are
+  gathered with the same tools and kept apart. The model writes only the interpretation, and
+  only when one is configured.
+- **Data** (migration `0010`): `copilot_conversations` (owner-only), `copilot_messages`
+  (content, sources, tool-call log, chart, sites used) and `copilot_usage` (one row per
+  request). Rate limits and token budgets are counted from `copilot_usage`, so they hold
+  across API processes.
+- **Web** (`apps/web/src/components/copilot/`):
+  - `/copilot` has three tabs: Ask (conversations, sources, charts, retry), Maintenance
+    assistant (draft → confirm → work order) and Usage.
+  - A diagnosis panel on machine pages.
+  - Ask Copilot actions on the fleet, alert, incident and analytics pages.
+
+## 16. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
 - Since M8, every route except health needs a session, and access is enforced per role and
   site on the server and on the WebSocket (section 13,
   [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md)).
+- The Copilot acts only through the API as the signed-in user. Record text reaches the model
+  as labelled, untrusted data, and the LLM key comes from `ANTHROPIC_API_KEY` only
+  (section 15, [COPILOT.md](COPILOT.md#security)).
 - Mosquitto still accepts anonymous clients. Before any shared deployment it needs a password
   file and ACLs (devices may only publish to their own telemetry topic), plus TLS on 8883.
 - The sign-in throttle and the live hub are per process: scaling the API out needs a shared
   store.
 
-## 16. Roadmap
+## 17. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -645,5 +690,6 @@ Formulas, thresholds and limitations: [ANALYTICS.md](ANALYTICS.md).
 | 7 — Alerting & maintenance workflows | ✅ Alert engine (dedup, escalation, auto-resolve), incidents, predictive maintenance work orders, in-app notifications, audit log, Operations/Maintenance pages |
 | 8 — Fleet + access control | ✅ Organizations and sites, fleet overview, invitations and sessions, role- and site-based access on REST and WebSocket, append-only audit log, Settings |
 | 9 — Analytics & energy intelligence | ✅ 15-minute rollups, energy/operations analytics with drill-down, baseline insights, recommendations linked to work orders, baseline-vs-optimised comparison (simulated), CSV and printable reports |
+| 10 — AI Copilot | ✅ Grounded natural-language answers over 20 permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, NL charts, conversations, usage/cost tracking, eval dataset (no live model verified yet) |
 | Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
-| 10 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 11 — Hardware | ESP32/gateway publisher on the same MQTT contract |
