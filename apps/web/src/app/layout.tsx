@@ -1,5 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { Suspense } from "react";
+
+import { AuthProvider } from "@/components/auth/auth-provider";
+
 import "./globals.css";
 
 const geistSans = Geist({
@@ -32,7 +36,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`dark ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-background text-foreground">{children}</body>
+      <body className="min-h-full bg-background text-foreground">
+        {/* The session check reads the URL, which is only known in the browser. */}
+        <Suspense>
+          <AuthProvider>{children}</AuthProvider>
+        </Suspense>
+      </body>
     </html>
   );
 }

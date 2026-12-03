@@ -22,6 +22,13 @@ dependencies = [
     "industrialtwin-common",
     # Predictive-maintenance features and model inference (ml/).
     "industrialtwin-ml",
+    # AI Copilot (milestone 10): the language-model SDK and the in-process API client its
+    # tools use to call this application as the signed-in user.
+    "anthropic>=2.16,<3",
+    "httpx>=0.28",
+    # Integrations (milestone 11): OPC UA client for the OPC UA connector (also used as an
+    # in-process server in its tests).
+    "asyncua>=1.1",
 ]
 
 [project.optional-dependencies]
@@ -52,10 +59,13 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["amqtt.*"]  # ships without type information
+module = ["amqtt.*", "asyncua.*"]  # ship without (complete) type information
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "simulated_external: stands in for an external system (mock broker, server or HTTP API); no real external service is contacted",
+]

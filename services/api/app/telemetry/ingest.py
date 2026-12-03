@@ -1,6 +1,7 @@
 """Telemetry ingestion pipeline.
 
-    MQTT message ─► validate (topic + schema + ids match) ─► resolve registered machine
+    MQTT message ─┐
+    connector ────┼─► validate (topic + schema + ids match) ─► resolve registered machine
         ─► evaluate state ─► bounded queue ─► batch writer:
             INSERT ... ON CONFLICT DO NOTHING RETURNING   (duplicates are skipped)
             UPSERT machine_states                          (only for newly stored rows)
@@ -8,6 +9,11 @@
 
 A separate watchdog marks machines OFFLINE when they stop reporting. The MQTT receive loop
 only validates and enqueues, so slow database writes never stall message intake.
+
+Milestone 11: external connectors (another MQTT broker, OPC UA, the simulated connector) and
+the public API hand already-mapped ``TelemetryMessage`` objects to ``submit``. They name a
+``source`` for per-source counters and are held to their own organization and site: a
+machine outside that scope is treated as unknown.
 """
 
 import asyncio
@@ -16,7 +22,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from industrialtwin_common.messages import METRIC_FIELDS, TelemetryMessage
 from industrialtwin_common.topics import TopicError, parse_telemetry_topic
@@ -33,6 +39,27 @@ from app.telemetry.state import evaluate
 logger = logging.getLogger(__name__)
 
 MAX_WRITE_ATTEMPTS = 3
+BUILTIN_SOURCE = "mqtt"
+
+SubmitOutcome = Literal["queued", "invalid", "unknown", "queue_full"]
+
+
+@dataclass
+class SourceStats:
+    """Counters for one source of readings (the built-in MQTT path or one integration)."""
+
+    received: int = 0
+    queued: int = 0
+    stored: int = 0
+    duplicates: int = 0
+    rejected_invalid: int = 0
+    rejected_unknown_machine: int = 0
+    dropped: int = 0
+    last_received_at: datetime | None = None
+    last_stored_at: datetime | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in vars(self).items()}
 
 
 @dataclass
@@ -65,6 +92,7 @@ class PendingReading:
     state: MachineState
     reasons: tuple[str, ...]
     received_at: datetime
+    source: str = BUILTIN_SOURCE
 
 
 def _metrics(message: TelemetryMessage) -> dict[str, float | None]:
@@ -89,6 +117,7 @@ class IngestService:
         self.stale_after_s = stale_after_s
         self.queue: asyncio.Queue[PendingReading] = asyncio.Queue(maxsize=queue_size)
         self.stats = IngestStats()
+        self.sources: dict[str, SourceStats] = {}
         self.current: dict[uuid.UUID, CurrentState] = {}
         self._last_reject_log = 0.0
 
@@ -110,43 +139,109 @@ class IngestService:
 
     # --- intake (runs inside the MQTT receive loop: must stay fast) ------------------------
 
-    def _reject(self, kind: str, topic: str, detail: object) -> None:
+    def source_stats(self, source: str) -> SourceStats:
+        found = self.sources.get(source)
+        if found is None:
+            found = self.sources[source] = SourceStats()
+        return found
+
+    def _reject(self, kind: str, label: str, detail: object, source: str) -> None:
+        src = self.source_stats(source)
         if kind == "unknown":
             self.stats.rejected_unknown_machine += 1
+            src.rejected_unknown_machine += 1
         else:
             self.stats.rejected_invalid += 1
+            src.rejected_invalid += 1
         now = time.monotonic()
         if now - self._last_reject_log > 5:  # rate-limit log noise from a bad publisher
-            logger.warning("Rejected telemetry on %s (%s): %s", topic, kind, detail)
+            logger.warning("Rejected telemetry on %s (%s): %s", label, kind, detail)
             self._last_reject_log = now
 
-    async def handle_message(self, topic: str, payload: bytes) -> None:
-        self.stats.received += 1
+    def _count_received(self, source: str) -> datetime:
         received_at = datetime.now(UTC)
+        self.stats.received += 1
         self.stats.last_message_at = received_at
+        src = self.source_stats(source)
+        src.received += 1
+        src.last_received_at = received_at
+        return received_at
+
+    async def handle_message(self, topic: str, payload: bytes) -> None:
+        received_at = self._count_received(BUILTIN_SOURCE)
         try:
             addr = parse_telemetry_topic(topic)
             message = TelemetryMessage.model_validate_json(payload)
         except (TopicError, ValidationError) as exc:
             detail = exc.errors()[:3] if isinstance(exc, ValidationError) else exc
-            self._reject("invalid", topic, detail)
+            self._reject("invalid", topic, detail, BUILTIN_SOURCE)
             return
         if (message.factory_id, message.machine_id) != (addr.factory_id, addr.machine_id):
-            self._reject("invalid", topic, "topic and payload identities differ")
+            self._reject("invalid", topic, "topic and payload identities differ", BUILTIN_SOURCE)
             return
+        await self._enqueue(message, BUILTIN_SOURCE, received_at, label=topic)
 
-        machine = await self.registry.resolve(addr.factory_id, addr.machine_id)
-        if machine is None:
-            self._reject("unknown", topic, "machine is not registered")
-            return
+    def reject_invalid(self, source: str, label: str, detail: object) -> None:
+        """Count a message a connector could not map (malformed payload, bad value)."""
+        self._count_received(source)
+        self._reject("invalid", label, detail, source)
+
+    async def submit(
+        self,
+        message: TelemetryMessage,
+        *,
+        source: str,
+        organization_id: uuid.UUID | None = None,
+        site_id: uuid.UUID | None = None,
+    ) -> SubmitOutcome:
+        """Queue a validated reading from a connector or the public API.
+
+        With ``organization_id``/``site_id`` the machine must belong to them; otherwise the
+        reading is rejected as an unknown machine (a source never reaches another tenant).
+        """
+        received_at = self._count_received(source)
+        label = f"{source}:{message.factory_id}/{message.machine_id}"
+        return await self._enqueue(
+            message,
+            source,
+            received_at,
+            label=label,
+            organization_id=organization_id,
+            site_id=site_id,
+        )
+
+    async def _enqueue(
+        self,
+        message: TelemetryMessage,
+        source: str,
+        received_at: datetime,
+        *,
+        label: str,
+        organization_id: uuid.UUID | None = None,
+        site_id: uuid.UUID | None = None,
+    ) -> SubmitOutcome:
+        machine = await self.registry.resolve(message.factory_id, message.machine_id)
+        if (
+            machine is None
+            or (organization_id is not None and machine.organization_id != organization_id)
+            or (site_id is not None and machine.site_id != site_id)
+        ):
+            self._reject("unknown", label, "machine is not registered", source)
+            return "unknown"
 
         result = evaluate(_metrics(message), machine.limits)
-        pending = PendingReading(machine, message, result.state, result.reasons, received_at)
+        pending = PendingReading(
+            machine, message, result.state, result.reasons, received_at, source
+        )
         try:
             self.queue.put_nowait(pending)
         except asyncio.QueueFull:
             self.stats.dropped_queue_full += 1
+            self.source_stats(source).dropped += 1
             logger.error("Ingest queue full; dropping reading from %s", machine.machine_id)
+            return "queue_full"
+        self.source_stats(source).queued += 1
+        return "queued"
 
     # --- batch writer ---------------------------------------------------------------------
 
@@ -187,6 +282,8 @@ class IngestService:
                 )
                 await asyncio.sleep(0.5 * attempt)
         self.stats.dropped_write_failed += len(batch)
+        for p in batch:
+            self.source_stats(p.source).dropped += 1
 
     async def flush(self, batch: list[PendingReading]) -> None:
         if not batch:
@@ -228,8 +325,17 @@ class IngestService:
         self.stats.batches += 1
         self.stats.stored += len(fresh)
         self.stats.duplicates += len(batch) - len(fresh)
+        now = datetime.now(UTC)
+        stored_ids = {id(p) for p in fresh}
+        for p in batch:
+            src = self.source_stats(p.source)
+            if id(p) in stored_ids:
+                src.stored += 1
+                src.last_stored_at = now
+            else:
+                src.duplicates += 1
         if fresh:
-            self.stats.last_stored_at = datetime.now(UTC)
+            self.stats.last_stored_at = now
             self._broadcast(fresh)
 
     def _apply_states(self, fresh: list[PendingReading]) -> dict[uuid.UUID, CurrentState]:

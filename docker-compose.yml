@@ -71,6 +71,30 @@ services:
       REDIS_URL: redis://redis:6379/0
       MQTT_HOST: mqtt
       MQTT_PORT: 1883
+      ALERT_INTERVAL_S: ${ALERT_INTERVAL_S:-15}
+      ALERT_CLEAR_HOLD_S: ${ALERT_CLEAR_HOLD_S:-60}
+      MAINTENANCE_NOTICE_H: ${MAINTENANCE_NOTICE_H:-24}
+      ANALYTICS_INTERVAL_S: ${ANALYTICS_INTERVAL_S:-60}
+      RECOMMENDATION_INTERVAL_S: ${RECOMMENDATION_INTERVAL_S:-900}
+      # AI Copilot (milestone 10). Without ANTHROPIC_API_KEY it answers in grounded mode.
+      COPILOT_ENABLED: ${COPILOT_ENABLED:-true}
+      COPILOT_PROVIDER: ${COPILOT_PROVIDER:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      COPILOT_MODEL: ${COPILOT_MODEL:-claude-opus-5-5}
+      COPILOT_FAST_MODEL: ${COPILOT_FAST_MODEL:-claude-haiku-5-5}
+      COPILOT_TIMEOUT_S: ${COPILOT_TIMEOUT_S:-60}
+      COPILOT_REQUESTS_PER_MINUTE: ${COPILOT_REQUESTS_PER_MINUTE:-10}
+      COPILOT_DAILY_TOKEN_LIMIT: ${COPILOT_DAILY_TOKEN_LIMIT:-400000}
+      # Integrations (milestone 11). INTEGRATIONS_SECRET_KEY (32+ chars) signs webhooks; without it
+      # webhooks are unavailable. Connector credentials are read from ITW_SECRET_* variables:
+      # add each one an integration names here (or in an override file). See docs/INTEGRATIONS.md.
+      INTEGRATIONS_ENABLED: ${INTEGRATIONS_ENABLED:-true}
+      INTEGRATIONS_SECRET_KEY: ${INTEGRATIONS_SECRET_KEY:-}
+      API_KEY_REQUESTS_PER_MINUTE: ${API_KEY_REQUESTS_PER_MINUTE:-120}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-6}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      INVITATION_TTL_HOURS: ${INVITATION_TTL_HOURS:-72}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
     volumes:
       - ./services/simulator/fleet.json:/fleet/fleet.json:ro
     command: >-

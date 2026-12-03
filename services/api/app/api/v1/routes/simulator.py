@@ -16,8 +16,10 @@ from industrialtwin_common.messages import (
     StopCommand,
 )
 
+from app.api.access import AccessDep
+from app.auth.permissions import Permission
 from app.schemas.telemetry import ScenarioRequest, SimulatorConfigureRequest, SimulatorStatusOut
-from app.telemetry.runtime import TelemetryRuntime, get_runtime
+from app.telemetry.runtime import RuntimeDep, TelemetryRuntime
 from app.telemetry.simulator import (
     SimulatorError,
     SimulatorRejectedError,
@@ -25,8 +27,23 @@ from app.telemetry.simulator import (
     SimulatorUnavailableError,
 )
 
-router = APIRouter(prefix="/simulator", tags=["simulator"])
-RuntimeDep = Annotated[TelemetryRuntime, Depends(get_runtime)]
+
+def _platform_member(access: AccessDep) -> None:
+    """The simulator feeds the platform organization's sites; others have nothing here."""
+    if not access.is_platform_org:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "The simulator belongs to the platform organization"
+        )
+
+
+def _platform_admin(access: AccessDep) -> None:
+    access.require(Permission.PLATFORM_CONTROL)
+
+
+router = APIRouter(
+    prefix="/simulator", tags=["simulator"], dependencies=[Depends(_platform_member)]
+)
+CONTROL = [Depends(_platform_admin)]
 MachineTag = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")]
 
 
@@ -61,17 +78,17 @@ async def get_status(runtime: RuntimeDep) -> SimulatorStatusOut:
     return _status(runtime)
 
 
-@router.post("/start", response_model=SimulatorStatusOut)
+@router.post("/start", response_model=SimulatorStatusOut, dependencies=CONTROL)
 async def start(runtime: RuntimeDep) -> SimulatorStatusOut:
     return await _send(runtime, StartCommand())
 
 
-@router.post("/stop", response_model=SimulatorStatusOut)
+@router.post("/stop", response_model=SimulatorStatusOut, dependencies=CONTROL)
 async def stop(runtime: RuntimeDep) -> SimulatorStatusOut:
     return await _send(runtime, StopCommand())
 
 
-@router.post("/configure", response_model=SimulatorStatusOut)
+@router.post("/configure", response_model=SimulatorStatusOut, dependencies=CONTROL)
 async def configure(body: SimulatorConfigureRequest, runtime: RuntimeDep) -> SimulatorStatusOut:
     if body.model_dump(exclude_none=True) == {}:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "nothing to configure")
@@ -87,7 +104,9 @@ async def configure(body: SimulatorConfigureRequest, runtime: RuntimeDep) -> Sim
     return await _send(runtime, command)
 
 
-@router.post("/machines/{machine_id}/scenario", response_model=SimulatorStatusOut)
+@router.post(
+    "/machines/{machine_id}/scenario", response_model=SimulatorStatusOut, dependencies=CONTROL
+)
 async def trigger_scenario(
     machine_id: MachineTag, body: ScenarioRequest, runtime: RuntimeDep
 ) -> SimulatorStatusOut:
@@ -98,7 +117,9 @@ async def trigger_scenario(
     return await _send(runtime, command)
 
 
-@router.post("/machines/{machine_id}/reset", response_model=SimulatorStatusOut)
+@router.post(
+    "/machines/{machine_id}/reset", response_model=SimulatorStatusOut, dependencies=CONTROL
+)
 async def reset_machine(machine_id: MachineTag, runtime: RuntimeDep) -> SimulatorStatusOut:
     """Clear any scenario and restore the machine's initial condition."""
     return await _send(runtime, ResetCommand(machine_id=machine_id.upper()))
