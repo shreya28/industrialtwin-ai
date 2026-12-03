@@ -9,7 +9,9 @@ from industrialtwin_sim.fleet import DEFAULT_FLEET_FILE
 class SimSettings(BaseSettings):
     """Simulator configuration, read from SIM_* environment variables."""
 
-    model_config = SettingsConfigDict(env_prefix="SIM_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="SIM_", env_file=".env", extra="ignore", env_ignore_empty=True
+    )
 
     mqtt_host: str = "localhost"
     mqtt_port: int = 1883

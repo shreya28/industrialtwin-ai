@@ -1,0 +1,19 @@
+# Topic ACLs (production / staging). Users are created by deploy/mosquitto/make-passwd.sh.
+# Topic scheme: industrialtwin/{site code}/{machine tag}/telemetry, and
+# industrialtwin/{site code}/simulator/{command|status}.
+
+# The API reads telemetry and simulator status, and sends simulator commands.
+user itw-api
+topic read industrialtwin/+/+/telemetry
+topic read industrialtwin/+/simulator/status
+topic write industrialtwin/+/simulator/command
+
+# The machine simulator (only when the "simulator" profile runs).
+user itw-simulator
+topic write industrialtwin/+/+/telemetry
+topic readwrite industrialtwin/+/simulator/status
+topic read industrialtwin/+/simulator/command
+
+# Plant gateways: a user named after a site code may publish telemetry for that site only.
+# Create one per site with make-passwd.sh (GATEWAY_USERS="CHN-01:..."), e.g. user CHN-01.
+pattern write industrialtwin/%u/+/telemetry

@@ -29,6 +29,8 @@ dependencies = [
     # Integrations (milestone 11): OPC UA client for the OPC UA connector (also used as an
     # in-process server in its tests).
     "asyncua>=1.1",
+    # Production readiness (milestone 12): Prometheus metrics at /metrics.
+    "prometheus-client>=0.21",
 ]
 
 [project.optional-dependencies]

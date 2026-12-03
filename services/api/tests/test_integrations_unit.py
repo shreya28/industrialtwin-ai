@@ -27,6 +27,7 @@ from app.integrations.config import (
 from app.integrations.connectors import Connector, ConnectorContext, ProbeResult
 from app.integrations.secrets import (
     SecretUnavailableError,
+    org_secret_prefix,
     read_secret,
     redact,
     valid_secret_env,
@@ -185,10 +186,19 @@ def test_secret_variables_are_restricted_to_the_integration_prefix(
     for bad in ("DATABASE_URL", "ITW_SECRET_", "itw_secret_x", "ITW_SECRET_A-B"):
         assert not valid_secret_env(bad)
     monkeypatch.setenv("ITW_SECRET_TEST_ONE", "s3cret-value")
-    assert read_secret("ITW_SECRET_TEST_ONE") == "s3cret-value"
-    assert read_secret("ITW_SECRET_NOT_SET_ANYWHERE") is None
+    platform = get_settings().platform_org_slug
+    assert read_secret("ITW_SECRET_TEST_ONE", platform) == "s3cret-value"
+    assert read_secret("ITW_SECRET_NOT_SET_ANYWHERE", platform) is None
     with pytest.raises(SecretUnavailableError):
-        read_secret("DATABASE_URL")
+        read_secret("DATABASE_URL", platform)
+    # Other organizations are bound to their own prefix (milestone 12).
+    with pytest.raises(SecretUnavailableError, match="ITW_SECRET_ACME_PLANT_"):
+        read_secret("ITW_SECRET_TEST_ONE", "acme-plant")
+    monkeypatch.setenv("ITW_SECRET_ACME_PLANT_BROKER", "theirs")
+    assert read_secret("ITW_SECRET_ACME_PLANT_BROKER", "acme-plant") == "theirs"
+    assert org_secret_prefix("acme-plant") == "ITW_SECRET_ACME_PLANT_"
+    with pytest.raises(SecretUnavailableError):
+        read_secret("ITW_SECRET_ACME_PLANT_", "acme-plant")
     assert redact("auth failed for s3cret-value", "s3cret-value") == "auth failed for ***"
 
 
@@ -341,6 +351,7 @@ async def test_connector_retries_with_backoff_and_reports_status(
         name="flaky",
         kind=IntegrationKind.SIMULATED,
         organization_id=uuid.uuid4(),
+        organization_slug=get_settings().platform_org_slug,
         site_id=uuid.uuid4(),
         site_code="S1",
         secret_env="ITW_SECRET_FLAKY",  # noqa: S106 - a variable name

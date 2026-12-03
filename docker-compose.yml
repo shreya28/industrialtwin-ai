@@ -10,8 +10,16 @@
 
 name: industrialtwin
 
+# Bounded container logs (the default json-file driver grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   db:
+    logging: *logging
     # PostgreSQL 17 with the TimescaleDB extension for sensor time-series.
     image: timescale/timescaledb:2.17.2-pg17
     restart: unless-stopped
@@ -31,6 +39,7 @@ services:
       retries: 10
 
   redis:
+    logging: *logging
     image: redis:7.4-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
@@ -45,6 +54,7 @@ services:
       retries: 10
 
   mqtt:
+    logging: *logging
     image: eclipse-mosquitto:2.0.20
     restart: unless-stopped
     ports:
@@ -88,6 +98,16 @@ services:
       # Integrations (milestone 11). INTEGRATIONS_SECRET_KEY (32+ chars) signs webhooks; without it
       # webhooks are unavailable. Connector credentials are read from ITW_SECRET_* variables:
       # add each one an integration names here (or in an override file). See docs/INTEGRATIONS.md.
+      # Production hardening (milestone 12). See docs/DEPLOYMENT.md.
+      LOG_FORMAT: ${LOG_FORMAT:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-2000000}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-0}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-}
+      MQTT_USERNAME: ${MQTT_API_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_API_PASSWORD:-}
+      CONNECTOR_ALLOW_PRIVATE_TARGETS: ${CONNECTOR_ALLOW_PRIVATE_TARGETS:-}
+      INTEGRATIONS_CA_DIR: ${INTEGRATIONS_CA_DIR:-}
       INTEGRATIONS_ENABLED: ${INTEGRATIONS_ENABLED:-true}
       INTEGRATIONS_SECRET_KEY: ${INTEGRATIONS_SECRET_KEY:-}
       API_KEY_REQUESTS_PER_MINUTE: ${API_KEY_REQUESTS_PER_MINUTE:-120}
@@ -106,6 +126,7 @@ services:
     restart: "no"
 
   api:
+    logging: *logging
     build:
       context: .
       dockerfile: services/api/Dockerfile
@@ -119,10 +140,13 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      # Ready = database reachable and at the migration head, background workers started.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=4)"]
       interval: 5s
       timeout: 5s
       retries: 20
+    # Time for in-flight requests and the final flush of queued readings on shutdown.
+    stop_grace_period: 30s
     depends_on:
       api-init:
         condition: service_completed_successfully
@@ -134,6 +158,7 @@ services:
         condition: service_healthy
 
   simulator:
+    logging: *logging
     build:
       context: .
       dockerfile: services/simulator/Dockerfile
@@ -141,6 +166,8 @@ services:
     environment:
       SIM_MQTT_HOST: mqtt
       SIM_MQTT_PORT: 1883
+      SIM_MQTT_USERNAME: ${MQTT_SIM_USERNAME:-}
+      SIM_MQTT_PASSWORD: ${MQTT_SIM_PASSWORD:-}
       SIM_PUBLISH_INTERVAL_S: ${SIM_PUBLISH_INTERVAL_S:-1}
       SIM_TIME_SCALE: ${SIM_TIME_SCALE:-1}
       SIM_AUTOSTART: ${SIM_AUTOSTART:-true}
@@ -204,6 +231,7 @@ services:
     restart: "no"
 
   web:
+    logging: *logging
     build:
       context: ./apps/web
       args:
@@ -212,6 +240,11 @@ services:
     restart: unless-stopped
     ports:
       - "${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     depends_on:
       api:
         condition: service_healthy

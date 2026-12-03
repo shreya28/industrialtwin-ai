@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.models import (
     Asset,
@@ -413,6 +414,7 @@ class AlertEngine:
         while True:
             try:
                 await self.evaluate()
+                beat("alerts")
             except Exception:  # never let alerting stop on one bad cycle
                 logger.exception("Alert evaluation failed")
             await asyncio.sleep(interval_s)

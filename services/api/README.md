@@ -221,3 +221,22 @@ and webhooks; `integrations.view` (site managers) for reading status on their si
 **Tests:** external systems are simulated (in-process MQTT broker and OPC UA server, mocked HTTP
 transports). Those tests carry the `simulated_external` marker: run them alone with
 `pytest -m simulated_external`, or skip them with `-m "not simulated_external"`.
+
+## Production readiness (milestone 12)
+
+| Path / module | Purpose |
+|---|---|
+| `GET /healthz` | Liveness |
+| `GET /readyz` | Readiness: database, migration head, workers started (200 or 503 with a report) |
+| `GET /metrics` | Prometheus metrics; bearer `METRICS_TOKEN`, 404 outside development without one |
+| `app/core/observability.py` | Request/correlation IDs, security headers, body limit, access log, metrics |
+| `app/core/logging.py` | Text/JSON logging with secret redaction |
+| `app/core/workers.py` | Supervisor that restarts background loops with backoff |
+| `app/core/readiness.py` | `/readyz` checks |
+
+New settings: `LOG_FORMAT`, `METRICS_ENABLED`, `METRICS_TOKEN`, `MAX_REQUEST_BYTES`,
+`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT_S`, `DB_STATEMENT_TIMEOUT_MS`,
+`CONNECTOR_ALLOW_PRIVATE_TARGETS`, `INTEGRATIONS_CA_DIR` and `LOGIN_MAX_FAILURES_PER_IP`.
+In staging and production, the API refuses to start with unsafe settings. Tests are in
+`tests/test_production_readiness.py`. See [docs/OPERATIONS.md](../../docs/OPERATIONS.md) and
+[docs/SECURITY.md](../../docs/SECURITY.md).

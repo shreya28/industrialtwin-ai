@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.models import AnalyticsJob
 from app.models.analytics import ROLLUP_MINUTES
@@ -193,6 +194,7 @@ class RollupJob:
         while True:
             try:
                 await self.run_once()
+                beat("analytics-rollups")
             except asyncio.CancelledError:
                 raise
             except Exception:

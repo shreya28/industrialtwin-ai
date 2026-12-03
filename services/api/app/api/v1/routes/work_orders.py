@@ -14,7 +14,7 @@ from app.api.access import Access, AccessDep, check_assignee, scoped_record
 from app.api.actor import ActorDep, actor_id
 from app.api.deps import PaginationDep, SessionDep, paginate
 from app.auth.permissions import Permission
-from app.models import Asset, MachinePrediction
+from app.models import Asset, MachinePrediction, Site
 from app.models.operations import (
     Alert,
     AlertSeverity,
@@ -297,9 +297,15 @@ async def create_work_order(
             )
     if body.recommendation_key is not None:
         duplicate = await session.scalar(
-            select(WorkOrder.number).where(
+            # Only this organization's work orders: keys are guessable, so a global check
+            # would let one tenant block (and learn about) another's recommendations.
+            select(WorkOrder.number)
+            .join(Asset, Asset.id == WorkOrder.asset_id)
+            .join(Site, Site.id == Asset.site_id)
+            .where(
                 WorkOrder.recommendation_key == body.recommendation_key,
                 WorkOrder.status.in_(OPEN_WORK_ORDER_STATUSES),
+                Site.organization_id == access.organization.id,
             )
         )
         if duplicate is not None:

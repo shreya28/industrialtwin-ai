@@ -1,0 +1,31 @@
+# Weekly dependency update PRs; CI (tests, audits, image scans) must pass before merging.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /services/api
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /ml
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /libs/python/industrialtwin-common
+    schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /services/simulator
+    schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /apps/mobile
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directories: ["/services/api", "/services/simulator", "/apps/web"]
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }

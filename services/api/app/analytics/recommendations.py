@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.analytics.insights import analyse
 from app.analytics.metrics import collect
 from app.analytics.scope import site_scope
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.models import Asset, Site
 from app.models.analytics import (
@@ -477,6 +478,7 @@ class RecommendationJob:
         while True:
             try:
                 await self.run_once()
+                beat("analytics-recommendations")
             except asyncio.CancelledError:
                 raise
             except Exception:

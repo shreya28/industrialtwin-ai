@@ -78,7 +78,8 @@ The **IntegrationManager** keeps connectors in step with the database:
 
 **Credentials are never stored, returned, logged or shown.** An integration that needs a password or key stores only the *name* of an environment variable on the API server.
 
-- The name must match `ITW_SECRET_[A-Z0-9_]{1,52}`, for example `ITW_SECRET_PLANT_A_BROKER`. The prefix means an integration can never read `DATABASE_URL` or any other server setting.
+- The name must match `ITW_SECRET_[A-Z0-9_]{1,52}`. The prefix means an integration can never read `DATABASE_URL` or any other server setting.
+- **Each organization may only use its own prefix** (since milestone 12): `ITW_SECRET_<ORG SLUG>_`, with the slug upper-cased and every character other than a letter or digit turned into `_`. For example, the organization `plant-a` uses `ITW_SECRET_PLANT_A_BROKER`. Only the platform organization (`PLATFORM_ORG_SLUG`) may use any `ITW_SECRET_` name. The connector catalog returns the caller's prefix as `secret_env_prefix`. The rule is checked on save, on **Test**, and again when a connector starts.
 - The API reports only whether the variable is set (`secret_configured`).
 - Configuration models forbid unknown fields, so a field such as `password` is rejected instead of being saved in the JSON.
 
@@ -99,11 +100,13 @@ secret = "whsec_" + HMAC-SHA256(INTEGRATIONS_SECRET_KEY, "webhook:<endpoint id>:
 
 ## 3. Connectors
 
+**Network targets** (since milestone 12): before every session, the API resolves an MQTT broker or OPC UA server address and refuses private, loopback and link-local addresses, unless `CONNECTOR_ALLOW_PRIVATE_TARGETS` allows them (on by default only in development and test). This stops an organization admin from pointing a connector at the platform's own database, Redis or a cloud metadata service. A refused target is reported like a configuration error.
+
 ### MQTT (`mqtt`): an external broker with a payload mapping
 
 | Setting | Meaning |
 |---|---|
-| `host`, `port` (8883), `tls` (true), `tls_ca_file` | Broker address. TLS is on by default. |
+| `host`, `port` (8883), `tls` (true), `tls_ca_file` | Broker address. TLS is on by default. `tls_ca_file` must be a file inside `INTEGRATIONS_CA_DIR` on the API server. |
 | `username`, `client_id` | `username` is optional; the password comes from `secret_env`. |
 | `topics` | 1–20 subscription filters (`+` and `#` allowed). |
 | `qos` | `0`, or `1` (the default). With qos 1 the session is persistent, so messages queued while the connector was offline are delivered on reconnect. |
@@ -395,14 +398,16 @@ To roll back, run `alembic downgrade 0010`. This deletes all integration setting
 | `API_KEY_REQUESTS_PER_MINUTE` | `120` | Default and maximum per-key rate. |
 | `API_REQUEST_RETENTION_DAYS` | `30` | Public API request log retention. |
 | `OPEN_METEO_URL`, `OPENWEATHERMAP_URL`, `WEATHER_TIMEOUT_S` | provider defaults, `10` | Weather endpoints and timeout. |
-| `ITW_SECRET_*` | (unset) | Connector credentials, referenced by name from integrations. |
+| `ITW_SECRET_<ORG>_*` | (unset) | Connector credentials, referenced by name from integrations. Each organization uses its own prefix (section 2). |
+| `CONNECTOR_ALLOW_PRIVATE_TARGETS` | `true` in development/test, otherwise `false` | Lets MQTT and OPC UA connectors reach private, loopback and link-local addresses. In staging and production, enable it only for an on-premises deployment whose brokers or PLCs are on the local network. |
+| `INTEGRATIONS_CA_DIR` | (unset) | Directory of CA certificates that `tls_ca_file` may refer to. Files outside it are refused. |
 
 ## 12. Limitations
 
 - **OPC UA:** only security policy *None* is supported, with username and password authentication optional. Signed or encrypted sessions (certificates) are not yet supported, so use OPC UA only on a trusted network.
 - **No live external system was used.** All MQTT, OPC UA, weather and webhook behaviour was verified against simulated systems (see the note at the top).
 - **Single process.** Connectors run in each API process that has `INTEGRATIONS_ENABLED=true`. Run one such process. Webhook delivery is safe across processes, because of the outbox and `SKIP LOCKED`, but two processes would each run every connector. Readings would still be deduplicated, but the external system would see the load twice.
-- **DNS rebinding.** Webhook targets are resolved and checked before each send, but the HTTP client resolves the name again when it connects. A hostile DNS server could change the answer in between.
+- **DNS rebinding** (fixed in milestone 12). Webhook targets are resolved and checked before each send, and the connection goes to the checked IP address, with the original `Host` header and TLS server name.
 - **`machine.status_changed`** reports the latest state per scan. Several changes within one `WEBHOOK_INTERVAL_S` collapse into the last one.
 - **Rate limiting** counts requests from the database log. It is accurate across processes, but adds one indexed query per keyed request.
 - **The Copilot has no tool for integrations yet.** Integration health is not part of Copilot answers.

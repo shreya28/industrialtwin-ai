@@ -27,6 +27,7 @@ import httpx
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.integrations.config import config_errors, parse_config
 from app.integrations.connectors import (
@@ -38,12 +39,15 @@ from app.integrations.connectors import (
     SimulatedConnector,
     source_name,
 )
+from app.integrations.secrets import ca_file_problem, secret_env_problem
 from app.integrations.weather import WeatherSource
+from app.integrations.webhooks import TargetError
 from app.models import (
     Integration,
     IntegrationEvent,
     IntegrationKind,
     IntegrationStatus,
+    Organization,
     Site,
 )
 from app.telemetry.ingest import IngestService
@@ -98,10 +102,17 @@ class IntegrationManager:
 
     # --- building connectors --------------------------------------------------------------
 
-    def build(self, integration: Integration, site_code: str) -> Connector:
+    def build(self, integration: Integration, site_code: str, org_slug: str) -> Connector:
         """A connector for an integration (raises ValueError on invalid configuration)."""
         if integration.site_id is None:
             raise ValueError("a site is required")
+        if integration.secret_env:
+            problem = secret_env_problem(integration.secret_env, org_slug)
+            if problem is not None:
+                raise ValueError(problem)
+        ca_problem = ca_file_problem(integration.config.get("tls_ca_file"))
+        if ca_problem is not None:
+            raise ValueError(ca_problem)
         try:
             config = parse_config(integration.kind, integration.config)
         except ValidationError as exc:
@@ -111,6 +122,7 @@ class IntegrationManager:
             name=integration.name,
             kind=integration.kind,
             organization_id=integration.organization_id,
+            organization_slug=org_slug,
             site_id=integration.site_id,
             site_code=site_code,
             secret_env=integration.secret_env,
@@ -121,11 +133,15 @@ class IntegrationManager:
         )
         return CONNECTOR_CLASSES[integration.kind](ctx)
 
-    async def test(self, integration: Integration, site_code: str) -> ProbeResult:
+    async def test(self, integration: Integration, site_code: str, org_slug: str) -> ProbeResult:
         try:
-            connector = self.build(integration, site_code)
+            connector = self.build(integration, site_code, org_slug)
         except ValueError as exc:
             return ProbeResult(False, f"Invalid configuration: {exc}")
+        try:
+            await connector.vet_target()
+        except TargetError as exc:
+            return ProbeResult(False, str(exc))
         if integration.kind is IntegrationKind.SIMULATED:
             with contextlib.suppress(Exception):
                 await self.registry.refresh()
@@ -140,6 +156,7 @@ class IntegrationManager:
         while True:
             try:
                 await self.sync()
+                beat("integrations")
             except Exception:
                 logger.exception("Integration sync failed")
             self._wake.clear()
@@ -151,13 +168,13 @@ class IntegrationManager:
         async with get_sessionmaker()() as session:
             rows = (
                 await session.execute(
-                    select(Integration, Site.code, Site.archived_at).outerjoin(
-                        Site, Site.id == Integration.site_id
-                    )
+                    select(Integration, Site.code, Site.archived_at, Organization.slug)
+                    .outerjoin(Site, Site.id == Integration.site_id)
+                    .join(Organization, Organization.id == Integration.organization_id)
                 )
             ).all()
             seen: set[uuid.UUID] = set()
-            for integration, site_code, archived_at in rows:
+            for integration, site_code, archived_at, org_slug in rows:
                 seen.add(integration.id)
                 should_run = integration.enabled and site_code is not None and archived_at is None
                 current = self.running.get(integration.id)
@@ -183,7 +200,7 @@ class IntegrationManager:
                     )
                     current = None
                 if current is None:
-                    current = self._start(session, integration, site_code, fingerprint)
+                    current = self._start(session, integration, site_code, org_slug, fingerprint)
                 if current is not None:
                     self._persist(session, integration, current.connector)
             for gone in set(self.running) - seen:
@@ -191,10 +208,15 @@ class IntegrationManager:
             await session.commit()
 
     def _start(
-        self, session: Any, integration: Integration, site_code: str, fingerprint: str
+        self,
+        session: Any,
+        integration: Integration,
+        site_code: str,
+        org_slug: str,
+        fingerprint: str,
     ) -> _Running | None:
         try:
-            connector = self.build(integration, site_code)
+            connector = self.build(integration, site_code, org_slug)
         except ValueError as exc:
             message = f"Invalid configuration: {exc}"
             if integration.last_error != message:

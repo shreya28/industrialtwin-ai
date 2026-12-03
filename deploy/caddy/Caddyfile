@@ -1,0 +1,41 @@
+# IndustrialTwin AI reverse proxy.
+# With ACME_EMAIL set, HTTPS certificates are obtained and renewed automatically (Let's
+# Encrypt / ZeroSSL): DOMAIN must be a public name pointing at this server, with ports 80 and
+# 443 reachable. Without ACME_EMAIL, Caddy's internal CA signs the certificate (staging and
+# local tests only: browsers will warn).
+{
+	admin 127.0.0.1:2019
+}
+
+{$DOMAIN} {
+	tls {$ACME_EMAIL:internal}
+	encode zstd gzip
+
+	# Operational endpoints stay on the internal network (scrape the API directly).
+	@internal path /metrics /readyz /docs /docs/* /redoc /openapi.json
+	respond @internal 404
+
+	# The API applies its own limit (MAX_REQUEST_BYTES); this stops huge bodies earlier.
+	request_body {
+		max_size 5MB
+	}
+
+	# REST, the live WebSocket (/api/v1/ws/live) and the API's liveness probe.
+	@api path /api/* /healthz
+	reverse_proxy @api api:8000 {
+		health_uri /healthz
+		health_interval 10s
+	}
+
+	reverse_proxy web:3000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

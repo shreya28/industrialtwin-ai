@@ -46,6 +46,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.integrations.secrets import webhook_secret, webhooks_available
 from app.models import (
@@ -112,18 +113,29 @@ def check_url_syntax(url: str) -> tuple[str, int]:
     return parts.hostname, port
 
 
-async def check_target(url: str) -> None:
-    """Refuse URLs that resolve to private, loopback or link-local addresses."""
-    host, port = check_url_syntax(url)
-    if get_settings().webhook_allow_private_targets:
-        return
+async def resolve_public(host: str, port: int) -> str:
+    """One address of ``host`` after checking that every address it resolves to is public.
+
+    Callers connect to the returned address, not the name, so a second DNS lookup cannot
+    swap in a private address after the check (DNS rebinding)."""
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         raise TargetError(f"cannot resolve {host}") from None
-    addresses = {str(info[4][0]) for info in infos}
+    addresses = [str(info[4][0]) for info in infos]
     if not addresses or not all(_address_allowed(a) for a in addresses):
         raise TargetError(f"{host} resolves to a private or reserved address")
+    return addresses[0]
+
+
+async def check_target(url: str) -> str | None:
+    """Refuse URLs that resolve to private, loopback or link-local addresses.
+
+    Returns the vetted address to connect to (None when private targets are allowed)."""
+    host, port = check_url_syntax(url)
+    if get_settings().webhook_allow_private_targets:
+        return None
+    return await resolve_public(host, port)
 
 
 # --- signing ------------------------------------------------------------------------------
@@ -390,7 +402,7 @@ async def post(
         return SendResult(ok, code, error, int((time.monotonic() - started) * 1000))
 
     try:
-        await check_target(endpoint.url)
+        pinned = await check_target(endpoint.url)
         secret = webhook_secret(endpoint.id, endpoint.secret_version)
     except Exception as exc:
         return done(False, None, str(exc)[:300])
@@ -410,7 +422,15 @@ async def post(
             follow_redirects=False,
             transport=transport,
         ) as client:
-            response = await client.post(endpoint.url, content=body, headers=headers)
+            url = httpx.URL(endpoint.url)
+            extensions: dict[str, Any] = {}
+            if pinned is not None:
+                # Connect to the address that was checked; keep the name for the Host
+                # header and for TLS (SNI and certificate verification).
+                headers["Host"] = url.netloc.decode("ascii")
+                extensions["sni_hostname"] = url.host
+                url = url.copy_with(host=pinned)
+            response = await client.post(url, content=body, headers=headers, extensions=extensions)
     except httpx.TimeoutException:
         return done(False, None, "timed out")
     except httpx.HTTPError as exc:
@@ -625,6 +645,7 @@ class WebhookJob:
                 else:
                     await self.maybe_prune()
                 self.last_error = None
+                beat("webhooks")
             except Exception as exc:
                 self.last_error = type(exc).__name__
                 logger.exception("Webhook job failed")

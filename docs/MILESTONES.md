@@ -981,3 +981,72 @@ migration steps and limitations are in [INTEGRATIONS.md](INTEGRATIONS.md).
   check and the connection.
 - `machine.status_changed` reports the latest state per scan interval.
 - The Copilot has no integrations tool yet.
+
+## Milestone 12 — Production readiness ✅ (single-server deployment; no external penetration test)
+
+Hardening for a real deployment. Details:
+[DEPLOYMENT.md](DEPLOYMENT.md), [OPERATIONS.md](OPERATIONS.md),
+[BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md) and [SECURITY.md](SECURITY.md).
+
+### Security
+- Every API route module was reviewed (AI-assisted), along with auth/RBAC, WebSocket, MQTT,
+  integrations, webhooks and configuration.
+- Fixed:
+  - **high** — an integration's secret variable could name another tenant's secret; each
+    organization is now limited to its own `ITW_SECRET_<ORG>_` prefix;
+  - **medium** — connector SSRF, webhook DNS rebinding (the connection is now pinned to the
+    vetted IP), no request body limit, and an API-key rate-limit race;
+  - **low** — work-order recommendation keys were checked across organizations, login
+    password spraying was not slowed, and the alert-site check on incident linking was missing.
+- Open items are listed in SECURITY.md.
+
+### Observability and reliability
+- Structured JSON logs with request and correlation IDs and secret redaction.
+- Prometheus `/metrics`, `/readyz`, and generic 500s that carry the request ID.
+- Supervised background workers with backoff and heartbeats.
+- Database pool settings and an optional statement timeout.
+- Graceful shutdown.
+- The API refuses to start with unsafe settings in staging and production.
+
+### Deployment, backups, CI/CD
+- `deploy/docker-compose.prod.yml`:
+  - Caddy with automatic HTTPS is the only published service;
+  - an authenticated MQTT broker with ACLs;
+  - `no-new-privileges`, memory limits and log rotation;
+  - internal endpoints blocked at the proxy.
+- `scripts/deploy.sh` takes a backup before deploying and waits for health.
+- Backup, restore (into a new database only) and restore-test scripts.
+- CI adds pip-audit, npm audit, gitleaks, Trivy config and image scans, shellcheck and
+  Dependabot.
+- A deploy workflow is off until `DEPLOY_ENABLED` is set. It deploys to staging after CI passes
+  on `main`, and manual deploys need a SHA whose CI passed.
+
+### Performance (measured)
+- `/copilot` first-load JS went from 363 KB to 96 KB (gzip) by loading the chart library on
+  demand.
+- Readings history, 7 days in 5-minute buckets: 30–53 ms warm, 555 ms cold.
+- Raw readings for 24 hours: 9 ms. Both run on ~717k readings.
+- No index changes were needed.
+
+### Verification
+- API: 297 tests passed, 2 skipped (20 new). Ruff and mypy are clean.
+- A restore test on the development database PASSED: alembic `0011` and 11 tables matched,
+  in 7 s.
+- An isolated staging stack was deployed with `scripts/deploy.sh` (`DOMAIN=localhost`,
+  Caddy's internal CA). Checked against it:
+  - HTTPS and the HTTP→HTTPS redirect;
+  - security headers and request-ID echo;
+  - 413 at both the proxy and the API;
+  - internal endpoints return 404 through the proxy;
+  - anonymous MQTT is refused, and authenticated simulator ingest works;
+  - metrics are token-protected;
+  - JSON logs.
+
+### Known limitations
+- No public domain or real certificate was used. Staging ran on localhost with a self-signed
+  certificate, so the browser pane could not open it.
+- Authenticated pages were not re-checked in a browser under the production CSP.
+- Off-site backup copying is documented but not automated.
+- The login throttle and live hub are per process: run one API replica.
+- The web CSP still allows `'unsafe-inline'`.
+- No third-party penetration test has been done.

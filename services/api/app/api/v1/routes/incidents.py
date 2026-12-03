@@ -330,7 +330,10 @@ async def link_incident_alert(
     incident = await _incident(session, access, incident_id, Permission.INCIDENTS_MANAGE)
     if incident.status not in OPEN_INCIDENT_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, "incident is not open")
-    alert, _ = await scoped_record(session, access, Alert, alert_id, "Alert")
+    alert, alert_site = await scoped_record(session, access, Alert, alert_id, "Alert")
+    # Linking changes the alert too, so the caller needs the right on the alert's site.
+    access.require(Permission.INCIDENTS_MANAGE, alert_site)
+    access.require_writable(alert_site)
     if alert.incident_id == incident.id:
         raise HTTPException(status.HTTP_409_CONFLICT, "alert is already linked to this incident")
     await ops.link_alert(session, incident, alert, actor)

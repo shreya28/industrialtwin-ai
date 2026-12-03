@@ -77,11 +77,12 @@ async def login(
     session: SessionDep,
     user_agent: Annotated[str | None, Header()] = None,
 ) -> LoginResult:
-    login_throttle.check(body.email)
+    client_ip = request.client.host if request.client else None
+    login_throttle.check(body.email, client_ip)
     user = await session.scalar(select(User).where(func.lower(User.email) == body.email))
     ok = verify_password(body.password, user.password_hash if user else None)
     if user is None or not ok or not user.active:
-        login_throttle.failed(body.email)
+        login_throttle.failed(body.email, client_ip)
         if user is not None:
             audit(
                 session,

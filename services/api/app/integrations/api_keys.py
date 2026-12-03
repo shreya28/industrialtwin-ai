@@ -20,7 +20,7 @@ from enum import StrEnum
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import SiteRef
@@ -143,6 +143,13 @@ async def key_access(request: Request, session: SessionDep) -> KeyAccess:
         get_settings().api_key_requests_per_minute,
     )
     window_start = now - timedelta(minutes=1)
+    # Count and claim a slot atomically: concurrent requests with the same key queue on a
+    # transaction-scoped advisory lock, and the request's log row (its slot) is written
+    # before it runs, so parallel bursts cannot all slip under the limit.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:k)"),
+        {"k": int.from_bytes(key.id.bytes[:8], "big", signed=True)},
+    )
     recent = await session.scalar(
         select(func.count())
         .select_from(ApiRequest)
@@ -161,9 +168,20 @@ async def key_access(request: Request, session: SessionDep) -> KeyAccess:
             headers={"Retry-After": str(retry)},
         )
 
+    slot = ApiRequest(
+        api_key_id=key.id,
+        at=now,
+        method=request.method[:8],
+        path=request.url.path[:300],
+        status_code=0,  # filled in when the response is sent
+        duration_ms=0,
+        client_ip=request.client.host[:64] if request.client else None,
+    )
+    session.add(slot)
     if key.last_used_at is None or now - key.last_used_at > _TOUCH_EVERY:
         key.last_used_at = now
-        await session.commit()
+    await session.commit()  # releases the lock
+    request.state.api_request_row = slot.id
     scopes = frozenset(Scope(s) for s in key.scopes if s in Scope._value2member_map_)
     return KeyAccess(key, org, await key_sites(session, key), scopes)
 
@@ -185,6 +203,7 @@ def require_scope(scope: Scope) -> object:
 async def record_request(
     session: AsyncSession,
     *,
+    row_id: int | None = None,
     api_key_id: uuid.UUID,
     method: str,
     path: str,
@@ -192,6 +211,14 @@ async def record_request(
     duration_ms: int,
     client_ip: str | None,
 ) -> None:
+    if row_id is not None:  # the slot claimed by key_access
+        await session.execute(
+            update(ApiRequest)
+            .where(ApiRequest.id == row_id)
+            .values(status_code=status_code, duration_ms=duration_ms)
+        )
+        await session.commit()
+        return
     session.add(
         ApiRequest(
             api_key_id=api_key_id,

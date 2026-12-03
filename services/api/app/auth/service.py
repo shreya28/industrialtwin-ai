@@ -79,41 +79,68 @@ class _Failures:
 
 
 class LoginThrottle:
-    """Locks an email out for a while after repeated wrong passwords.
+    """Slows password guessing: locks out an email after ``LOGIN_MAX_FAILURES`` wrong
+    passwords, and a client address after ``LOGIN_MAX_FAILURES_PER_IP`` (which catches
+    password spraying across many accounts), each for ``LOGIN_LOCKOUT_S``.
 
     In-memory, so each API process counts on its own; it slows guessing rather than
-    stopping a distributed attack (see Known limitations).
+    stopping a distributed attack (see Known limitations). The table is bounded.
     """
+
+    MAX_ENTRIES = 50_000
 
     def __init__(self) -> None:
         self._failures: dict[str, _Failures] = {}
 
-    def check(self, email: str) -> None:
+    @staticmethod
+    def _keys(email: str, ip: str | None) -> list[tuple[str, int]]:
         settings = get_settings()
-        entry = self._failures.get(email)
-        if entry is None:
-            return
-        if time.monotonic() - entry.first_at > settings.login_lockout_s:
-            del self._failures[email]
-            return
-        if entry.count >= settings.login_max_failures:
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                "Too many failed sign-ins; try again in a few minutes",
-            )
+        keys = [(f"email:{email}", settings.login_max_failures)]
+        if ip:
+            keys.append((f"ip:{ip}", settings.login_max_failures_per_ip))
+        return keys
+
+    def check(self, email: str, ip: str | None = None) -> None:
+        lockout = get_settings().login_lockout_s
+        now = time.monotonic()
+        for key, limit in self._keys(email, ip):
+            entry = self._failures.get(key)
+            if entry is None:
+                continue
+            if now - entry.first_at > lockout:
+                del self._failures[key]
+                continue
+            if entry.count >= limit:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "Too many failed sign-ins; try again in a few minutes",
+                )
 
     def reset(self) -> None:
         self._failures.clear()
 
-    def failed(self, email: str) -> None:
-        entry = self._failures.get(email)
-        if entry is None:
-            self._failures[email] = _Failures(1, time.monotonic())
-        else:
-            entry.count += 1
+    def _prune(self) -> None:
+        lockout = get_settings().login_lockout_s
+        now = time.monotonic()
+        for key in [k for k, e in self._failures.items() if now - e.first_at > lockout]:
+            del self._failures[key]
+        while len(self._failures) >= self.MAX_ENTRIES:  # still full: drop the oldest
+            del self._failures[min(self._failures, key=lambda k: self._failures[k].first_at)]
+
+    def failed(self, email: str, ip: str | None = None) -> None:
+        if len(self._failures) >= self.MAX_ENTRIES:
+            self._prune()
+        for key, _ in self._keys(email, ip):
+            entry = self._failures.get(key)
+            if entry is None:
+                self._failures[key] = _Failures(1, time.monotonic())
+            else:
+                entry.count += 1
 
     def succeeded(self, email: str) -> None:
-        self._failures.pop(email, None)
+        # Only the account's counter: a correct password says nothing about the other
+        # accounts guessed from the same address.
+        self._failures.pop(f"email:{email}", None)
 
 
 login_throttle = LoginThrottle()

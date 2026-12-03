@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from app.core.config import Settings
+from app.core.observability import LLM_LATENCY, LLM_REQUESTS, LLM_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,51 @@ class AnthropicProvider:
         return self._client
 
     async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        max_tokens: int,
+        effort: Effort,
+        timeout_s: float,
+        allow_tools: bool = True,
+    ) -> Completion:
+        """One model call, with its outcome, latency and token use recorded as metrics."""
+        started = time.perf_counter()
+        try:
+            completion = await self._complete(
+                model=model,
+                system=system,
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                effort=effort,
+                timeout_s=timeout_s,
+                allow_tools=allow_tools,
+            )
+        except LLMError as exc:
+            LLM_REQUESTS.labels(model, exc.kind).inc()
+            raise
+        except Exception:
+            LLM_REQUESTS.labels(model, "error").inc()
+            raise
+        finally:
+            LLM_LATENCY.labels(model).observe(time.perf_counter() - started)
+        LLM_REQUESTS.labels(model, "ok").inc()
+        u = completion.usage
+        for kind, count in (
+            ("input", u.input_tokens),
+            ("output", u.output_tokens),
+            ("cache_read", u.cache_read_tokens),
+            ("cache_write", u.cache_write_tokens),
+        ):
+            if count:
+                LLM_TOKENS.labels(model, kind).inc(count)
+        return completion
+
+    async def _complete(
         self,
         *,
         model: str,

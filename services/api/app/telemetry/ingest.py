@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.workers import beat
 from app.db.session import get_sessionmaker
 from app.models import MachineReading, MachineState, MachineStateRecord
 from app.telemetry.hub import Hub
@@ -454,5 +455,6 @@ class IngestService:
             await asyncio.sleep(interval_s)
             try:
                 await self.mark_stale()
+                beat("offline-watchdog")
             except Exception:
                 logger.exception("Offline watchdog failed")

@@ -12,11 +12,16 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # An empty variable (e.g. "FOO=" or docker compose's ${FOO:-}) means "use the default".
+        env_ignore_empty=True,
     )
 
     app_name: str = "IndustrialTwin AI API"
     environment: Literal["development", "test", "staging", "production"] = "development"
     log_level: str = "INFO"
+    # "json" (one object per line, for log shippers) or "text". Default: json outside
+    # development and test.
+    log_format: Literal["json", "text"] | None = None
     api_v1_prefix: str = "/api/v1"
 
     # Comma-separated list of allowed browser origins.
@@ -29,6 +34,21 @@ class Settings(BaseSettings):
 
     # Seconds to wait for a dependency before reporting it unavailable in health checks.
     dependency_timeout_seconds: float = 2.0
+
+    # --- Production hardening (milestone 12) ---
+    # Largest request body accepted (bytes); bigger requests get 413 before they are read.
+    max_request_bytes: int = Field(default=2_000_000, ge=10_000, le=100_000_000)
+    # Prometheus metrics at /metrics. In production they are served only to callers that
+    # send "Authorization: Bearer <METRICS_TOKEN>"; without a token they are off there.
+    metrics_enabled: bool = True
+    metrics_token: SecretStr | None = None
+    # Database connection pool (per API process).
+    db_pool_size: int = Field(default=10, ge=1, le=200)
+    db_max_overflow: int = Field(default=10, ge=0, le=200)
+    db_pool_timeout_s: float = Field(default=10.0, gt=0, le=120)
+    # Postgres statement timeout for every API connection (ms); 0 disables it. Background
+    # jobs share it, so leave room for analytics rollups after a long outage.
+    db_statement_timeout_ms: int = Field(default=0, ge=0, le=3_600_000)
 
     # --- MQTT telemetry ingestion ---
     mqtt_enabled: bool = True
@@ -125,6 +145,13 @@ class Settings(BaseSettings):
     # Targets must be https on public addresses unless these are set (local testing only).
     webhook_allow_http: bool = False
     webhook_allow_private_targets: bool = False
+    # Connectors (external MQTT / OPC UA) may reach private, loopback and link-local
+    # addresses. Default: allowed in development and test (local brokers), refused elsewhere
+    # unless set; set it to true only when the plant network is genuinely private.
+    connector_allow_private_targets: bool | None = None
+    # Directory of CA certificates that MQTT connectors may name in tls_ca_file (a path
+    # relative to it). Unset: tls_ca_file is refused and the system trust store is used.
+    integrations_ca_dir: str | None = None
     # Public API: requests per minute per key unless the key sets its own lower limit.
     api_key_requests_per_minute: int = Field(default=120, ge=1, le=100_000)
     # Public API request log retention.
@@ -144,6 +171,9 @@ class Settings(BaseSettings):
     invitation_ttl_hours: float = Field(default=72.0, gt=0, le=24 * 30)
     # Failed sign-ins per email (per API process) before a short lock-out.
     login_max_failures: int = Field(default=5, ge=1, le=100)
+    # Failed sign-ins per client address (any accounts) before a lock-out. Behind a reverse
+    # proxy the address comes from X-Forwarded-For (uvicorn --proxy-headers).
+    login_max_failures_per_ip: int = Field(default=30, ge=1, le=10_000)
     login_lockout_s: float = Field(default=300.0, ge=0, le=24 * 3_600)
     # The organization whose admins control deployment-wide things: the simulator, the model
     # registry and forced evaluations. Fleet registration also puts sites here.
@@ -163,6 +193,50 @@ class Settings(BaseSettings):
         if self.session_cookie_secure is not None:
             return self.session_cookie_secure
         return self.environment not in ("development", "test")
+
+    @property
+    def connector_private_targets_allowed(self) -> bool:
+        if self.connector_allow_private_targets is not None:
+            return self.connector_allow_private_targets
+        return self.environment in ("development", "test")
+
+    @property
+    def effective_log_format(self) -> str:
+        if self.log_format is not None:
+            return self.log_format
+        return "text" if self.environment in ("development", "test") else "json"
+
+    def production_problems(self) -> tuple[list[str], list[str]]:
+        """(errors, warnings) for staging/production configuration.
+
+        Errors stop the API from starting: they are settings that would knowingly expose the
+        deployment. Warnings are logged at startup.
+        """
+        errors: list[str] = []
+        warnings: list[str] = []
+        if self.environment not in ("staging", "production"):
+            return errors, warnings
+        if self.session_cookie_secure is False:
+            errors.append("SESSION_COOKIE_SECURE=false: session cookies would be sent over HTTP")
+        if any(o == "*" for o in self.cors_origin_list):
+            errors.append("CORS_ORIGINS contains '*'")
+        if self.webhook_allow_http or self.webhook_allow_private_targets:
+            errors.append(
+                "WEBHOOK_ALLOW_HTTP / WEBHOOK_ALLOW_PRIVATE_TARGETS are for local testing only"
+            )
+        key = self.integrations_secret_key
+        if key is not None and len(key.get_secret_value()) < 32:
+            errors.append("INTEGRATIONS_SECRET_KEY must be at least 32 characters")
+        if self.metrics_token is not None and len(self.metrics_token.get_secret_value()) < 24:
+            errors.append("METRICS_TOKEN must be at least 24 characters")
+        insecure = [o for o in self.cors_origin_list if o.startswith("http://")]
+        if insecure:
+            warnings.append(f"CORS_ORIGINS has plain-HTTP origins: {', '.join(insecure)}")
+        if not self.web_base_url.startswith("https://"):
+            warnings.append("WEB_BASE_URL is not https: invitation links will use plain HTTP")
+        if self.mqtt_enabled and not self.mqtt_username:
+            warnings.append("MQTT_USERNAME is not set: the telemetry broker should require auth")
+        return errors, warnings
 
     @property
     def cors_origin_list(self) -> list[str]:

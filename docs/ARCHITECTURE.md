@@ -690,7 +690,8 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
   (start, restart on a configuration change, stop), persists their status every
   `INTEGRATION_STATUS_INTERVAL_S`, and is woken by API changes.
 - **Secrets** (`app/integrations/secrets.py`): integrations store an `ITW_SECRET_*` variable
-  name, never a value. Webhook secrets are derived from `INTEGRATIONS_SECRET_KEY`.
+  name, never a value. Since M12, each organization is limited to its own `ITW_SECRET_<ORG>_`
+  prefix. Webhook secrets are derived from `INTEGRATIONS_SECRET_KEY`.
 - **Public API** (`app/api/v1/routes/public.py`, `app/integrations/api_keys.py`): API keys are
   SHA-256 hashed, scoped and site-limited; a middleware in `app/main.py` records every keyed
   request, which also feeds the per-key rate limit.
@@ -705,7 +706,48 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
   API keys, Webhooks and Import & export tabs; site managers see Health and Connectors for
   their sites, read-only.
 
-## 17. Security
+## 17. Production readiness (milestone 12)
+
+- **Request context** (`app/core/observability.py`): a pure ASGI middleware, the outermost
+  layer. It:
+  - assigns or keeps `X-Request-ID` / `X-Correlation-ID`, held in ContextVars so every log line
+    carries them;
+  - adds security headers;
+  - enforces `MAX_REQUEST_BYTES` (413);
+  - records Prometheus metrics by route template;
+  - writes the access log.
+
+  A catch-all handler returns a generic 500 with the request ID.
+- **Logging** (`app/core/logging.py`): one handler, text or JSON, with a redaction filter for
+  keys, tokens and URL passwords.
+- **Metrics:** a dedicated registry served at `/metrics`, protected by a token outside
+  development. A collector reads runtime state at scrape time: workers, WebSockets, MQTT,
+  ingest and the machine registry. ML inference and LLM calls are timed where they happen.
+- **Workers** (`app/core/workers.py`): every background loop runs under `supervise()`, which
+  restarts it with exponential backoff and tracks state, restarts, last error and the last
+  successful cycle (`beat()`).
+- **Readiness** (`app/core/readiness.py`): `/readyz` requires that the database answers, that
+  `alembic_version` equals the heads shipped with the code, and that the workers have started.
+- **Config guard** (`Settings.production_problems()`): in staging and production the API
+  refuses to start with a wildcard CORS origin, an insecure cookie, private webhook or
+  connector targets, and similar settings.
+- **Database:** pool size, overflow, timeout and recycle settings, plus an optional
+  `statement_timeout`.
+- **Tenant isolation fixes:**
+  - integration secrets are limited to `ITW_SECRET_<ORG>_` per organization;
+  - connector targets are vetted against private networks;
+  - webhooks are pinned to the vetted IP;
+  - the API-key rate limit uses an advisory lock.
+
+  Details are in [SECURITY.md](SECURITY.md).
+- **Deployment:**
+  - `deploy/docker-compose.prod.yml` adds Caddy as the only published service, an
+    authenticated MQTT broker with ACLs, `no-new-privileges` and memory limits.
+  - `scripts/deploy.sh` and the backup and restore scripts.
+  - Further detail: [DEPLOYMENT.md](DEPLOYMENT.md), [OPERATIONS.md](OPERATIONS.md) and
+    [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md).
+
+## 18. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -715,12 +757,14 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
 - The Copilot acts only through the API as the signed-in user. Record text reaches the model
   as labelled, untrusted data, and the LLM key comes from `ANTHROPIC_API_KEY` only
   (section 15, [COPILOT.md](COPILOT.md#security)).
-- Mosquitto still accepts anonymous clients. Before any shared deployment it needs a password
-  file and ACLs (devices may only publish to their own telemetry topic), plus TLS on 8883.
+- The development broker accepts anonymous clients. The production compose file uses a
+  password file and ACLs: a device may only publish under its own site's telemetry topic. TLS
+  for devices is set up as described in [DEPLOYMENT.md](DEPLOYMENT.md).
+- Milestone 12 review, fixes and open items: [SECURITY.md](SECURITY.md).
 - The sign-in throttle and the live hub are per process: scaling the API out needs a shared
   store.
 
-## 18. Roadmap
+## 19. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -736,5 +780,6 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
 | 9 — Analytics & energy intelligence | ✅ 15-minute rollups, energy/operations analytics with drill-down, baseline insights, recommendations linked to work orders, baseline-vs-optimised comparison (simulated), CSV and printable reports |
 | 10 — AI Copilot | ✅ Grounded natural-language answers over 20 permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, NL charts, conversations, usage/cost tracking, eval dataset (no live model verified yet) |
 | 11 — Integrations | ✅ MQTT/OPC UA/simulated connectors on the shared ingest path, weather sources, scoped public API with hashed keys and rate limits, signed webhooks via an outbox, CSV import/export, integration health and metrics (simulated external systems only) |
-| Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
-| 12 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 12 — Production readiness | ✅ Security review and fixes, structured logs, metrics, readiness, supervised workers, backups with a tested restore, hardened compose with HTTPS proxy, CI security scans, gated deploy workflow |
+| Next — External notifications | Email and mobile push channels, invitation emails |
+| 13 — Hardware | ESP32/gateway publisher on the same MQTT contract |

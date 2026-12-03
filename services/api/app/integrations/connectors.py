@@ -21,12 +21,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from asyncua.client.client import Client as OpcuaClient
 from industrialtwin_common.messages import Metrics, SimulationTruth, TelemetryMessage
 from industrialtwin_common.mqtt import MqttService, MqttSettings
 
+from app.core.config import get_settings
 from app.integrations.config import (
     MappingError,
     MqttConfig,
@@ -38,7 +40,13 @@ from app.integrations.config import (
     message_id_for,
     parse_number,
 )
-from app.integrations.secrets import SecretUnavailableError, read_secret, redact
+from app.integrations.secrets import (
+    SecretUnavailableError,
+    ca_file_path,
+    read_secret,
+    redact,
+)
+from app.integrations.webhooks import TargetError, resolve_public
 from app.models import IntegrationKind, IntegrationStatus
 from app.telemetry.ingest import IngestService, SubmitOutcome
 from app.telemetry.registry import MachineInfo, MachineRegistry
@@ -56,6 +64,8 @@ class ConnectorContext:
     name: str
     kind: IntegrationKind
     organization_id: uuid.UUID
+    # Bounds which ITW_SECRET_ variables this integration may read (see secrets.py).
+    organization_slug: str
     site_id: uuid.UUID
     site_code: str
     secret_env: str | None
@@ -134,7 +144,7 @@ class Connector(ABC):
 
     def _secret_value(self) -> str | None:
         try:
-            return read_secret(self.ctx.secret_env)
+            return read_secret(self.ctx.secret_env, self.ctx.organization_slug)
         except SecretUnavailableError:
             return None
 
@@ -201,6 +211,19 @@ class Connector(ABC):
 
     # --- lifecycle ------------------------------------------------------------------------
 
+    def target(self) -> tuple[str, int] | None:
+        """Host and port this connector opens a network connection to (None: no socket)."""
+        return None
+
+    async def vet_target(self) -> None:
+        """Refuse private, loopback and link-local targets unless they are allowed
+        (CONNECTOR_ALLOW_PRIVATE_TARGETS), so a tenant cannot use a connector to probe the
+        deployment's internal network. Checked before every connection attempt."""
+        target = self.target()
+        if target is None or get_settings().connector_private_targets_allowed:
+            return
+        await resolve_public(*target)
+
     async def run(self) -> None:
         """Run sessions forever; back off and retry after each failure."""
         backoff = self.min_backoff_s
@@ -208,11 +231,12 @@ class Connector(ABC):
             self.last_attempt_at = datetime.now(UTC)
             started = time.monotonic()
             try:
+                await self.vet_target()
                 await self.session()
                 raise ConnectionError("session ended")
             except asyncio.CancelledError:
                 raise
-            except SecretUnavailableError as exc:
+            except (SecretUnavailableError, TargetError) as exc:
                 self.set_connected(False)
                 self.note_error(str(exc), kind="config")
                 backoff = self.max_backoff_s  # nothing changes until someone fixes the config
@@ -247,7 +271,7 @@ class MqttConnector(Connector):
     def _settings(self, *, client_id: str, clean_session: bool) -> MqttSettings:
         password = None
         if self.cfg.username:
-            password = read_secret(self.ctx.secret_env)
+            password = read_secret(self.ctx.secret_env, self.ctx.organization_slug)
             if self.ctx.secret_env and password is None:
                 raise SecretUnavailableError(f"{self.ctx.secret_env} is not set")
         return MqttSettings(
@@ -258,7 +282,7 @@ class MqttConnector(Connector):
             password=password,
             clean_session=clean_session,
             tls=self.cfg.tls,
-            tls_ca_file=self.cfg.tls_ca_file,
+            tls_ca_file=ca_file_path(self.cfg.tls_ca_file),
             min_backoff_s=self.min_backoff_s,
             max_backoff_s=self.max_backoff_s,
         )
@@ -266,6 +290,9 @@ class MqttConnector(Connector):
     @property
     def client_id(self) -> str:
         return self.cfg.client_id or f"itw-int-{self.ctx.integration_id.hex[:16]}"
+
+    def target(self) -> tuple[str, int] | None:
+        return self.cfg.host, self.cfg.port
 
     async def session(self) -> None:
         # A persistent session (QoS 1) lets the broker queue readings while we reconnect;
@@ -352,10 +379,14 @@ class OpcuaConnector(Connector):
         super().__init__(ctx)
         self.cfg: OpcuaConfig = ctx.config
 
+    def target(self) -> tuple[str, int] | None:
+        parts = urlsplit(self.cfg.endpoint)
+        return parts.hostname or "", parts.port or 4840
+
     def _client(self) -> OpcuaClient:
         client = OpcuaClient(url=self.cfg.endpoint, timeout=self.cfg.timeout_s)
         if self.cfg.username:
-            password = read_secret(self.ctx.secret_env)
+            password = read_secret(self.ctx.secret_env, self.ctx.organization_slug)
             if password is None:
                 raise SecretUnavailableError(
                     f"{self.ctx.secret_env or 'secret_env'} must hold the OPC UA password"

@@ -32,7 +32,10 @@ from app.integrations.connectors import Connector
 from app.integrations.manager import IntegrationManager
 from app.integrations.secrets import (
     SECRET_ENV_PATTERN,
+    ca_file_problem,
+    org_secret_prefix,
     secret_configured,
+    secret_env_problem,
     webhook_secret,
     webhooks_available,
 )
@@ -109,7 +112,9 @@ def _live(request: Request, integration_id: uuid.UUID) -> Connector | None:
     return running.connector if running else None
 
 
-def _out(request: Request, integration: Integration, site_code: str | None) -> IntegrationOut:
+def _out(
+    request: Request, integration: Integration, site_code: str | None, org_slug: str
+) -> IntegrationOut:
     # A disabled integration's connector stops at the next sync; report it as disabled now.
     connector = _live(request, integration.id) if integration.enabled else None
     status_, detail = integration.status, integration.status_detail
@@ -135,7 +140,7 @@ def _out(request: Request, integration: Integration, site_code: str | None) -> I
         enabled=integration.enabled,
         config=integration.config,
         secret_env=integration.secret_env,
-        secret_configured=secret_configured(integration.secret_env),
+        secret_configured=secret_configured(integration.secret_env, org_slug),
         status=status_,
         status_detail=detail,
         simulated=integration.kind is IntegrationKind.SIMULATED,
@@ -175,8 +180,12 @@ async def _integration(
 
 
 def _validate(
-    kind: IntegrationKind, config: dict[str, Any], secret_env: str | None
+    kind: IntegrationKind, config: dict[str, Any], secret_env: str | None, org_slug: str
 ) -> dict[str, Any]:
+    if secret_env:
+        problem = secret_env_problem(secret_env, org_slug)
+        if problem is not None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem)
     try:
         parsed = parse_config(kind, config)
     except ValidationError as exc:
@@ -189,6 +198,9 @@ def _validate(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"{kind.value} integrations take no secret"
         )
     data = parsed.model_dump(mode="json", exclude_none=True)
+    ca_problem = ca_file_problem(data.get("tls_ca_file"))
+    if ca_problem is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, ca_problem)
     if (
         kind is IntegrationKind.WEATHER
         and data.get("provider") == "openweathermap"
@@ -242,6 +254,8 @@ async def catalog(access: AccessDep) -> dict[str, Any]:
             for kind, model in CONFIG_MODELS.items()
         ],
         "secret_env_pattern": SECRET_ENV_PATTERN.pattern,
+        # Variables this organization may name (the platform organization may use any).
+        "secret_env_prefix": org_secret_prefix(access.organization.slug),
         "scopes": [{"scope": s.value, "description": SCOPE_HELP[s]} for s in Scope],
         "webhook_events": [
             {"event": name, "description": text} for name, text in webhooks.EVENT_TYPES.items()
@@ -268,7 +282,9 @@ async def list_integrations(
     )
     if sites is not None:
         stmt = stmt.where(Integration.site_id.in_(sites))
-    return [_out(request, i, code) for i, code in await session.execute(stmt)]
+    return [
+        _out(request, i, code, access.organization.slug) for i, code in await session.execute(stmt)
+    ]
 
 
 @router.post("", response_model=IntegrationOut, status_code=status.HTTP_201_CREATED)
@@ -277,7 +293,7 @@ async def create_integration(
 ) -> IntegrationOut:
     _manage(access)
     _check_site(access, body.site_id)
-    config = _validate(body.kind, body.config, body.secret_env)
+    config = _validate(body.kind, body.config, body.secret_env, access.organization.slug)
     integration = Integration(
         id=uuid.uuid4(),
         organization_id=access.organization.id,
@@ -307,7 +323,7 @@ async def create_integration(
     await commit(session, conflict=CONFLICT, in_use=IN_USE)
     await session.refresh(integration)
     _wake(request)
-    return _out(request, integration, access.sites[body.site_id].code)
+    return _out(request, integration, access.sites[body.site_id].code, access.organization.slug)
 
 
 @router.get("/health")
@@ -464,7 +480,7 @@ async def get_integration(
     integration_id: uuid.UUID, request: Request, session: SessionDep, access: AccessDep
 ) -> IntegrationOut:
     integration, code = await _integration(session, access, integration_id, manage=False)
-    return _out(request, integration, code)
+    return _out(request, integration, code, access.organization.slug)
 
 
 @item_router.patch("/{integration_id}", response_model=IntegrationOut)
@@ -489,7 +505,7 @@ async def update_integration(
     secret_env = body.secret_env if "secret_env" in sent else integration.secret_env
     config = body.config if body.config is not None else integration.config
     if "config" in sent or "secret_env" in sent:
-        new_config = _validate(integration.kind, config, secret_env)
+        new_config = _validate(integration.kind, config, secret_env, access.organization.slug)
         if new_config != integration.config:
             changed_keys = sorted(
                 k
@@ -521,7 +537,7 @@ async def update_integration(
         await commit(session, conflict=CONFLICT, in_use=IN_USE)
         await session.refresh(integration)
         _wake(request)
-    return _out(request, integration, code)
+    return _out(request, integration, code, access.organization.slug)
 
 
 @item_router.delete("/{integration_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -561,7 +577,7 @@ async def test_integration(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Integration runtime is not available"
         )
     manager = runtime.integrations or IntegrationManager(runtime.ingest, runtime.registry)
-    result = await manager.test(integration, code)
+    result = await manager.test(integration, code, access.organization.slug)
     session.add(
         IntegrationEvent(
             id=uuid.uuid4(),
@@ -608,7 +624,7 @@ async def retry_integration(
     await session.commit()
     await manager.sync()
     await session.refresh(integration)
-    return _out(request, integration, code)
+    return _out(request, integration, code, access.organization.slug)
 
 
 @item_router.get("/{integration_id}/events", response_model=list[IntegrationEventOut])

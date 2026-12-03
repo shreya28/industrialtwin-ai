@@ -528,6 +528,48 @@ requests, webhook endpoints and deliveries). It only adds tables.
 `API_KEY_REQUESTS_PER_MINUTE`, `WEBHOOK_*` and more (see
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#11-environment-variables)).
 
+## Production readiness (milestone 12)
+
+Milestone 12 hardens the platform for deployment on a single Linux server behind HTTPS. Guides:
+[DEPLOYMENT.md](docs/DEPLOYMENT.md), [OPERATIONS.md](docs/OPERATIONS.md),
+[BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md) and [SECURITY.md](docs/SECURITY.md).
+
+- **Security review.** One high, four medium and three low findings were fixed and covered by
+  regression tests:
+  - an integration secret could be read across tenants;
+  - connector SSRF;
+  - webhook DNS rebinding;
+  - no request body limit;
+  - a rate-limit race;
+  - and three low-severity issues.
+
+  Open items are listed in SECURITY.md. This was not a third-party penetration test.
+- **Observability.**
+  - JSON logs with request and correlation IDs, and secrets redacted.
+  - Prometheus `/metrics` (token-protected) for API latency and errors, workers, MQTT, ingest,
+    WebSockets, ML inference and LLM usage.
+  - `/readyz`, which checks the database, the migration head and the workers.
+  - Unhandled errors return a generic message with the request ID.
+- **Reliability.**
+  - Background workers are supervised and restarted with back-off.
+  - Database pool limits and an optional statement timeout.
+  - Graceful shutdown.
+  - The API refuses to start with unsafe production settings.
+- **Deployment.**
+  - `deploy/docker-compose.prod.yml`: only a Caddy proxy (automatic HTTPS) is published; the
+    MQTT broker needs passwords and ACLs; containers get resource limits and `no-new-privileges`.
+  - Staging and production env templates.
+  - `scripts/deploy.sh`, which backs up first and waits for health.
+- **Backups.** `scripts/backup_db.sh`, `restore_db.sh` (into a new database only) and
+  `test_restore.sh`. A restore was tested on the development database.
+- **CI/CD.**
+  - Dependency audits (pip-audit, npm audit), secret scanning (gitleaks), Trivy config and
+    image scans, shellcheck, Dependabot.
+  - A deploy workflow that is off until `DEPLOY_ENABLED` is set and deploys only commits whose
+    CI passed.
+- **Performance.** Loading the chart library on demand cut `/copilot` first-load JS from
+  363 KB to 96 KB (gzip). Hot database queries were measured and needed no changes.
+
 ## Quality checks
 
 ```bash
@@ -555,7 +597,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 9 | Analytics and energy intelligence: rollups, energy and operational KPIs, baseline insights, recommendations, baseline-vs-optimised comparison, CSV and printable reports | ✅ Done (simulated telemetry) |
 | 10 | AI Copilot: grounded natural-language answers over permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, charts, conversations, usage and cost tracking, evaluation dataset | ✅ Done (grounded mode verified; no live model run) |
 | 11 | Enterprise integrations: MQTT/OPC UA/simulated connectors, weather sources, public API with scoped keys, signed webhooks, CSV import/export, integration health | ✅ Done (simulated external systems only) |
-| 12 | Real IoT hardware over the same MQTT contract | Planned |
+| 12 | Production readiness: security review and fixes, observability, supervised workers, backups with a tested restore, hardened Docker deployment behind HTTPS, CI security scanning and a gated deploy workflow | ✅ Done (single-server deployment; no external penetration test) |
+| 13 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
@@ -568,8 +611,11 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
     site. Details: [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md).
   - Set `ENVIRONMENT=production` (or `SESSION_COOKIE_SECURE=true`) behind HTTPS so the cookie
     is Secure.
-- **Mosquitto still accepts anonymous clients.** Broker ACLs and TLS come with the hardware
-  milestone, so don't expose port 1883 publicly.
+- **MQTT.** The development broker accepts anonymous clients. The production compose file
+  (milestone 12) turns that off and adds a password file and ACLs. Never expose the
+  development broker publicly. TLS for devices is described in
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- Milestone 12 security review, fixes and open items: [docs/SECURITY.md](docs/SECURITY.md).
 - The sign-in throttle is per API process. Use a single API replica, or add a shared store,
   before scaling out.
 - Telemetry from unregistered machines is rejected, never auto-registered.

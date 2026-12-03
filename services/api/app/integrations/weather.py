@@ -137,7 +137,7 @@ class WeatherSource(Connector):
         )
 
     def _key(self) -> str | None:
-        key = read_secret(self.ctx.secret_env)
+        key = read_secret(self.ctx.secret_env, self.ctx.organization_slug)
         if self.cfg.provider == "openweathermap" and not key:
             raise SecretUnavailableError(
                 f"{self.ctx.secret_env or 'secret_env'} must hold the OpenWeatherMap API key"
