@@ -4,7 +4,7 @@ import pytest
 
 from industrialtwin_ml.config import RISK_HORIZON_H, RUL_CAP_H
 from industrialtwin_ml.data import MachineHistory, split_lives, to_minutely
-from industrialtwin_ml.dataset import build_lives, split_by_life
+from industrialtwin_ml.dataset import LifeRows, build_lives, split_by_life
 from industrialtwin_ml.features import (
     FEATURE_COLUMNS,
     FeatureValidationError,
@@ -106,6 +106,27 @@ def test_split_is_by_life_and_temporal(histories: list[MachineHistory]) -> None:
         train_end = max(lf.frame.index.max() for lf in split.train if lf.machine_id == machine)
         test_start = min(lf.frame.index.min() for lf in split.test if lf.machine_id == machine)
         assert test_start > train_end
+
+
+def test_split_needs_four_lives_per_machine_for_validation(
+    histories: list[MachineHistory],
+) -> None:
+    """With 3 lives a machine gives 1 test + 2 train and no validation life; training needs
+    at least 4 per machine (the end-to-end run replays exactly that many)."""
+    lives = build_lives(histories)
+
+    def first(n: int) -> list[LifeRows]:
+        out: list[LifeRows] = []
+        seen: dict[str, int] = {}
+        for life in sorted(lives, key=lambda r: r.start):
+            seen[life.machine_id] = seen.get(life.machine_id, 0) + 1
+            if seen[life.machine_id] <= n:
+                out.append(life)
+        return out
+
+    three, four = split_by_life(first(3)), split_by_life(first(4))
+    assert three.test and three.train and not three.validation
+    assert four.test and four.train and four.validation
 
 
 def test_cross_validation_folds_never_split_a_life(histories: list[MachineHistory]) -> None:
