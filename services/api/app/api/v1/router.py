@@ -12,6 +12,7 @@ from app.api.v1.routes import (
     fleet,
     health,
     incidents,
+    integrations,
     intelligence,
     live,
     machines,
@@ -19,6 +20,7 @@ from app.api.v1.routes import (
     operations,
     organization,
     predictions,
+    public,
     sensors,
     simulations,
     simulator,
@@ -33,6 +35,8 @@ api_router.include_router(health.router, tags=["health"])
 api_router.include_router(auth.router)
 # The WebSocket authenticates itself (HTTP dependencies cannot answer a handshake).
 api_router.include_router(live.router)
+# Milestone 11: the public API authenticates with API keys, never with user sessions.
+api_router.include_router(public.router)
 
 # Everything else requires a signed-in user (milestone 8). Routes then check permissions
 # and limit data to the caller's sites.
@@ -58,6 +62,7 @@ for module in (
     audit,
     analytics,
     copilot,
+    integrations,
 ):
     protected.include_router(module.router)
 api_router.include_router(protected)

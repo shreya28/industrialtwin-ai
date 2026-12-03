@@ -106,6 +106,35 @@ class Settings(BaseSettings):
         "claude-opus-5-5=4/20/0.2,claude-haiku-5-5=0.1/0.5,claude-sonnet-5-5=2/10/0.1"
     )
 
+    # --- Integrations (milestone 11) ---
+    # Connectors (external MQTT, OPC UA, simulated), weather adapters and webhook delivery run
+    # inside the API process when enabled. The public API and CSV import/export do not depend
+    # on this switch.
+    integrations_enabled: bool = True
+    # Derives webhook signing secrets (HMAC). Without it webhooks cannot be created or sent.
+    # Changing it invalidates every webhook secret.
+    integrations_secret_key: SecretStr | None = None
+    # How often connector status and counters are written to the database.
+    integration_status_interval_s: float = Field(default=15.0, ge=1, le=600)
+    # Webhook delivery: scan interval, timeout and attempts before a delivery is failed.
+    webhook_interval_s: float = Field(default=5.0, ge=0.5, le=600)
+    webhook_timeout_s: float = Field(default=10.0, gt=0, le=60)
+    webhook_max_attempts: int = Field(default=6, ge=1, le=20)
+    # Consecutive failed deliveries before an endpoint is switched off.
+    webhook_disable_after_failures: int = Field(default=50, ge=1, le=10_000)
+    # Targets must be https on public addresses unless these are set (local testing only).
+    webhook_allow_http: bool = False
+    webhook_allow_private_targets: bool = False
+    # Public API: requests per minute per key unless the key sets its own lower limit.
+    api_key_requests_per_minute: int = Field(default=120, ge=1, le=100_000)
+    # Public API request log retention.
+    api_request_retention_days: int = Field(default=30, ge=1, le=3_650)
+    # Weather providers. Open-Meteo needs no key; OpenWeatherMap reads its key from the
+    # integration's secret_env variable.
+    open_meteo_url: str = "https://api.open-meteo.com/v1/forecast"
+    openweathermap_url: str = "https://api.openweathermap.org/data/2.5/weather"
+    weather_timeout_s: float = Field(default=10.0, gt=0, le=60)
+
     # --- Organizations and access control (milestone 8) ---
     # Signed-in sessions last this long (then the user signs in again).
     session_ttl_hours: float = Field(default=12.0, gt=0, le=24 * 30)

@@ -18,6 +18,8 @@ from industrialtwin_common.topics import (
 from app.analytics.recommendations import RecommendationJob
 from app.analytics.rollup import RollupJob
 from app.core.config import Settings
+from app.integrations.manager import IntegrationManager
+from app.integrations.webhooks import WebhookJob
 from app.ml.service import PredictionService
 from app.ml.twin import TwinService
 from app.operations.engine import AlertEngine
@@ -85,6 +87,17 @@ class TelemetryRuntime:
         )
         self.rollups = RollupJob(settings.analytics_interval_s)
         self.recommendations = RecommendationJob(settings.recommendation_interval_s)
+        #: Milestone 11: external connectors, weather sources and webhook delivery.
+        self.integrations: IntegrationManager | None = None
+        self.webhooks: WebhookJob | None = None
+        if settings.integrations_enabled:
+            self.integrations = IntegrationManager(
+                self.ingest, self.registry, interval_s=settings.integration_status_interval_s
+            )
+            self.webhooks = WebhookJob(
+                settings.webhook_interval_s,
+                request_retention_days=settings.api_request_retention_days,
+            )
         self._tasks: list[asyncio.Task[None]] = []
 
     async def _route(self, topic: str, payload: bytes) -> None:
@@ -134,7 +147,16 @@ class TelemetryRuntime:
                 )
             )
 
+        if self.integrations is not None:
+            self._tasks.append(
+                asyncio.create_task(self.integrations.run_forever(), name="integrations")
+            )
+        if self.webhooks is not None:
+            self._tasks.append(asyncio.create_task(self.webhooks.run_forever(), name="webhooks"))
+
     async def stop(self) -> None:
+        if self.integrations is not None:
+            await self.integrations.stop_all()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:

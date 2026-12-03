@@ -62,6 +62,11 @@ PROTECTED = [
     "/analytics/recommendations",
     "/analytics/report.csv",
     "/auth/me",
+    "/integrations",
+    "/integrations/health",
+    "/integrations/api-keys",
+    "/integrations/webhooks",
+    "/integrations/export/machines",
 ]
 
 

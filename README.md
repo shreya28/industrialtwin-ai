@@ -7,7 +7,14 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 10 — AI Copilot.** People ask questions about their machines,
+> **Current stage: Milestone 11 — Enterprise integrations.** External MQTT brokers, OPC UA
+> servers, weather providers and a labelled simulated connector feed the same validated,
+> de-duplicated ingest path as built-in telemetry. Authorised applications use a scoped,
+> rate-limited and audited public REST API with API keys; signed webhooks push critical alerts,
+> incidents, work-order and machine-status changes with retries and a delivery log; machine and
+> sensor metadata can be imported from CSV (create-only, previewed) and data exported. **All of
+> this was verified against simulated external systems only.**
+> Builds on **Milestone 10 — AI Copilot.** People ask questions about their machines,
 > sites and maintenance in plain language. Answers come only from records the user can
 > already see, fetched through permission-checked tools, and each one lists its sources.
 > The Copilot also explains machine diagnoses (facts, predictions and interpretation kept
@@ -491,6 +498,36 @@ the last 24 hours?". Design, security and limits are in [docs/COPILOT.md](docs/C
 `COPILOT_MODEL`, `COPILOT_FAST_MODEL`, `COPILOT_TIMEOUT_S`, `COPILOT_REQUESTS_PER_MINUTE`,
 `COPILOT_DAILY_TOKEN_LIMIT` and more (see [docs/COPILOT.md](docs/COPILOT.md#configuration)).
 
+## Integrations (milestone 11)
+
+**Integrations** (`/integrations`) connects the platform to external systems. Design, setup,
+the webhook signature recipe, migration steps and limitations are in
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+
+- **Connectors.** MQTT brokers (TLS by default, topic/payload mapping), OPC UA servers (polled
+  nodes) and a simulated connector, each tied to one site. Readings pass through the same
+  validation, de-duplication, alerting and analytics as built-in telemetry. Malformed and
+  duplicate data is counted and reported; failed sessions reconnect with back-off.
+- **Weather.** Open-Meteo or OpenWeatherMap observations per site. Requests are made only when
+  the source is fully configured; nothing is estimated.
+- **Public API** (`/api/v1/public`). API keys with scopes, sites, expiry and a per-minute rate
+  limit; hashed and shown once; every request logged. Keys never reach internal or admin routes.
+- **Webhooks.** Signed (HMAC-SHA256), retried with back-off, de-duplicated, logged per delivery,
+  with a test action, manual retry and secret rotation. HTTPS public targets only.
+- **CSV.** Create-only imports of machines and sensors with a row-level preview; exports of
+  machines, sensors, alerts, incidents, work orders and weather.
+- **Health.** Status, last sync, errors and ingestion volume per integration, plus Prometheus
+  metrics at `/api/v1/integrations/metrics`.
+- **Credentials** live only in `ITW_SECRET_*` environment variables on the API server;
+  integrations store the variable's name.
+
+**Database migration:** `0011` adds seven tables (integrations, events, weather, API keys and
+requests, webhook endpoints and deliveries). It only adds tables.
+
+**Settings:** `INTEGRATIONS_ENABLED`, `INTEGRATIONS_SECRET_KEY` (needed for webhooks),
+`API_KEY_REQUESTS_PER_MINUTE`, `WEBHOOK_*` and more (see
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#11-environment-variables)).
+
 ## Quality checks
 
 ```bash
@@ -517,7 +554,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 8 | Multi-site fleet management, organizations, sign-in, role- and site-based access control, append-only audit log | ✅ Done (invitation links, no email) |
 | 9 | Analytics and energy intelligence: rollups, energy and operational KPIs, baseline insights, recommendations, baseline-vs-optimised comparison, CSV and printable reports | ✅ Done (simulated telemetry) |
 | 10 | AI Copilot: grounded natural-language answers over permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, charts, conversations, usage and cost tracking, evaluation dataset | ✅ Done (grounded mode verified; no live model run) |
-| 11 | Real IoT hardware over the same MQTT contract | Planned |
+| 11 | Enterprise integrations: MQTT/OPC UA/simulated connectors, weather sources, public API with scoped keys, signed webhooks, CSV import/export, integration health | ✅ Done (simulated external systems only) |
+| 12 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
@@ -535,6 +573,11 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 - The sign-in throttle is per API process. Use a single API replica, or add a shared store,
   before scaling out.
 - Telemetry from unregistered machines is rejected, never auto-registered.
+- **Integrations (milestone 11):** connector credentials stay in `ITW_SECRET_*` environment
+  variables and are never stored or returned; API keys are stored hashed, scoped to sites, rate
+  limited and work only on `/api/v1/public`; webhooks are HMAC-signed and sent only to public
+  HTTPS targets without redirects. OPC UA connections support security policy *None* only, so
+  use them on a trusted network. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#12-limitations).
 - `amqtt` is only suggested as a local stand-in broker. It does not keep sessions for anonymous
   clients (so readings published during an API restart are lost, unlike with Mosquitto) and it
   can deliver retained messages to non-matching wildcard subscriptions. Use Mosquitto for

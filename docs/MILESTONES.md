@@ -894,3 +894,90 @@ records the user can already access. Design, configuration, security and limitat
   until that process has scored the machine.
 - Conversation search covers titles only.
 - `scripts/e2e_smoke.sh` has no Copilot step yet.
+
+## Milestone 11 — Enterprise integrations and external data connectivity ✅ (simulated external systems only)
+
+Connect the platform to industrial systems, external data, applications and files without
+weakening tenant isolation or exposing credentials. Design, setup, the webhook signature recipe,
+migration steps and limitations are in [INTEGRATIONS.md](INTEGRATIONS.md).
+
+### Framework
+- **Integrations** belong to one organization and one site, with a kind, a validated JSON
+  configuration (unknown fields refused) and optionally the *name* of an `ITW_SECRET_*`
+  environment variable holding the credential. Values are never stored, returned or logged.
+- **IntegrationManager** starts, restarts (on a configuration change) and stops connectors,
+  persists their status, counters and events, and is woken by API changes.
+- **Status:** connected, degraded, error, connecting or disabled, with last attempt, last
+  success, last error and a detail message.
+- **Actions:** create, configure, enable/disable, test connection, retry now, delete; every
+  change is audited.
+
+### Industrial connectivity
+- **Shared ingest.** Connectors call `IngestService.submit` with their organization and site,
+  so readings get the built-in validation, de-duplication per machine and timestamp, state
+  evaluation, alerting and analytics. A machine outside the connector's site is "unknown".
+- **MQTT** (external brokers): TLS by default, username plus secret, topic filters, the machine
+  from a topic level or a payload field (with an optional id map), metric paths, timestamp
+  formats, sequence numbers and down-sampling. Persistent sessions at QoS 1; deterministic
+  message ids make redeliveries de-duplicate. Malformed or oversize payloads are counted and
+  explained, never stored.
+- **OPC UA:** batched node reads per machine on a sampling interval, source timestamps, bad
+  status codes reported, reconnection with back-off.
+- **Simulated connector:** generated readings for a site's machines, stored with simulation
+  truth and labelled *Simulated* everywhere.
+- **Monitoring:** per-source counters (received, queued, stored, duplicates, rejected invalid,
+  rejected unknown machine, dropped), a bounded event history and exponential back-off.
+
+### External data
+- **Weather** per site from Open-Meteo (no key) or OpenWeatherMap (key from `secret_env`),
+  stored once per site, provider and observation time. No request without full
+  configuration; missing values stay empty.
+
+### Public API, webhooks and CSV
+- **Public API** at `/api/v1/public`: machines, readings, telemetry ingest (≤ 500 per call),
+  alerts, incidents, work orders and weather. API keys are hashed, shown once, scoped, limited
+  to sites, expirable and revocable; requests are rate limited per key and logged. Keys work
+  nowhere else.
+- **Webhooks:** `alert.critical`, `incident.created`, `work_order.updated`,
+  `machine.status_changed`. An outbox with unique (endpoint, event) rows, HMAC-SHA256
+  signatures with timestamps, retries at 30 s → 2 h, failed deliveries with manual retry,
+  automatic switch-off after repeated failures, a delivery log, a test action and secret
+  rotation. Only public HTTPS targets; no redirects.
+- **CSV:** machine and sensor import with a row-level preview (create / unchanged / conflict /
+  error), refused while any row has an error, create-only. Exports of machines, sensors,
+  alerts, incidents, work orders and weather; formula-like cells are neutralised.
+
+### Health, monitoring and permissions
+- **Integrations → Health:** status, last sync, errors and ingestion volume for each
+  integration, plus webhook and public-API totals and (for platform operators) the built-in
+  MQTT path. Prometheus metrics at `/api/v1/integrations/metrics`.
+- **Permissions:** `integrations.manage` (organization admins, organization-wide) and
+  `integrations.view` (site managers, their sites). CSV import needs `machines.configure`.
+- **Retention:** API request log `API_REQUEST_RETENTION_DAYS` (30); webhook deliveries and
+  connector events 30 days.
+
+### Database
+- Migration `0011` adds `integrations`, `integration_events`, `environment_readings`,
+  `api_keys`, `api_requests`, `webhook_endpoints` and `webhook_deliveries`. It only adds
+  tables.
+
+### Verification
+- **API tests:** 277 passed, 2 skipped. They include unit tests (payload mapping, config
+  validation, signatures, SSRF checks, weather parsing), API tests (RBAC, tenant isolation,
+  key scopes, expiry, revocation, rate limits, secrets never returned, CSV plans) and
+  `simulated_external` tests: an in-process MQTT broker and OPC UA server, mocked weather
+  providers and webhook receivers (signatures, duplicates, retries, failures, switch-off).
+- **Web:** typecheck, lint, 92 unit tests and production build pass.
+- **Docker:** migration `0011` applied to the local stack after a database backup; the public
+  API refuses missing and invalid keys; `/integrations` shows the access-denied view to a
+  Viewer. The admin view was not exercised in the browser (no admin session was used).
+
+### Known limitations
+- No real broker, PLC, weather API or webhook receiver was contacted; all external systems were
+  simulated.
+- OPC UA supports security policy *None* only (username/password optional).
+- Run one API process with `INTEGRATIONS_ENABLED=true`; more would run each connector twice.
+- Webhook targets are checked before each send, but a DNS answer could change between the
+  check and the connection.
+- `machine.status_changed` reports the latest state per scan interval.
+- The Copilot has no integrations tool yet.

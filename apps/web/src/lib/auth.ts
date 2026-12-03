@@ -39,6 +39,8 @@ export const PERMISSIONS = [
   "audit.read",
   "simulations.run",
   "recommendations.manage",
+  "integrations.manage",
+  "integrations.view",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -61,6 +63,8 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   "audit.read": "Read the audit log",
   "simulations.run": "Run what-if simulations and save runs",
   "recommendations.manage": "Accept, reject and complete analytics recommendations",
+  "integrations.manage": "Manage integrations, API keys, webhooks and CSV imports",
+  "integrations.view": "View integration status for assigned sites",
 };
 
 export type SiteAccess = {
@@ -206,6 +210,7 @@ const ORG_WIDE: ReadonlySet<Permission> = new Set([
   "org.manage",
   "users.manage_all",
   "platform.control",
+  "integrations.manage",
 ]);
 
 /** Whether `me` may do `permission`, optionally on one site. Mirrors app/api/access.py. */

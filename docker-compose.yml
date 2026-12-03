@@ -85,6 +85,13 @@ services:
       COPILOT_TIMEOUT_S: ${COPILOT_TIMEOUT_S:-60}
       COPILOT_REQUESTS_PER_MINUTE: ${COPILOT_REQUESTS_PER_MINUTE:-10}
       COPILOT_DAILY_TOKEN_LIMIT: ${COPILOT_DAILY_TOKEN_LIMIT:-400000}
+      # Integrations (milestone 11). INTEGRATIONS_SECRET_KEY (32+ chars) signs webhooks; without it
+      # webhooks are unavailable. Connector credentials are read from ITW_SECRET_* variables:
+      # add each one an integration names here (or in an override file). See docs/INTEGRATIONS.md.
+      INTEGRATIONS_ENABLED: ${INTEGRATIONS_ENABLED:-true}
+      INTEGRATIONS_SECRET_KEY: ${INTEGRATIONS_SECRET_KEY:-}
+      API_KEY_REQUESTS_PER_MINUTE: ${API_KEY_REQUESTS_PER_MINUTE:-120}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-6}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
       INVITATION_TTL_HOURS: ${INVITATION_TTL_HOURS:-72}
       WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}

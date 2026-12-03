@@ -661,7 +661,51 @@ Configuration, security model, evaluation and limitations: [COPILOT.md](COPILOT.
   - A diagnosis panel on machine pages.
   - Ask Copilot actions on the fleet, alert, incident and analytics pages.
 
-## 16. Security
+## 16. Integrations (milestone 11)
+
+Full design, configuration and limits: [INTEGRATIONS.md](INTEGRATIONS.md).
+
+```
+MQTT broker ─┐                                   ┌─▶ readings / states / alerts / analytics
+OPC UA srv  ─┼─▶ Connector ─▶ IngestService.submit(org, site)
+simulated   ─┘      │            (validation, dedup per machine+timestamp, per-source stats)
+weather API ─▶ WeatherSource ─▶ environment_readings
+                    │
+          IntegrationManager (status, counters, events ─▶ integrations, integration_events)
+
+events (alerts, incidents, work orders, states) ─▶ scan ─▶ webhook_deliveries (outbox)
+                                                          └─▶ signed POST, retries, failed/disabled
+
+external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─▶ api_requests log
+```
+
+- **Connectors** (`app/integrations/connectors.py`) share one base: a supervised `run()` with
+  exponential back-off and jitter, a status derived from last success and last error, counters
+  and a bounded event list. MQTT reuses `industrialtwin_common.mqtt.MqttService` (now with TLS);
+  OPC UA uses `asyncua`; the simulated connector labels its readings with simulation truth.
+- **Ingest** (`app/telemetry/ingest.py`) gained a `source`, an organization and a site on
+  `submit`, so a connector can feed only its own site's machines, and per-source counters that
+  the health view reads.
+- **Manager** (`app/integrations/manager.py`) reconciles running connectors with the database
+  (start, restart on a configuration change, stop), persists their status every
+  `INTEGRATION_STATUS_INTERVAL_S`, and is woken by API changes.
+- **Secrets** (`app/integrations/secrets.py`): integrations store an `ITW_SECRET_*` variable
+  name, never a value. Webhook secrets are derived from `INTEGRATIONS_SECRET_KEY`.
+- **Public API** (`app/api/v1/routes/public.py`, `app/integrations/api_keys.py`): API keys are
+  SHA-256 hashed, scoped and site-limited; a middleware in `app/main.py` records every keyed
+  request, which also feeds the per-key rate limit.
+- **Webhooks** (`app/integrations/webhooks.py`): an outbox with a unique (endpoint, event key),
+  claimed with `FOR UPDATE SKIP LOCKED`, so delivery is safe across processes and each event is
+  sent once per endpoint. Targets are checked against private addresses before every send.
+- **CSV** (`app/integrations/csv_io.py`): import plans (create / unchanged / conflict / error)
+  and create-only commits; exports reuse the import columns.
+- **Data** (migration `0011`): `integrations`, `integration_events`, `environment_readings`,
+  `api_keys`, `api_requests`, `webhook_endpoints`, `webhook_deliveries`.
+- **Web** (`apps/web/src/components/integrations/`): `/integrations` with Health, Connectors,
+  API keys, Webhooks and Import & export tabs; site managers see Health and Connectors for
+  their sites, read-only.
+
+## 17. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -676,7 +720,7 @@ Configuration, security model, evaluation and limitations: [COPILOT.md](COPILOT.
 - The sign-in throttle and the live hub are per process: scaling the API out needs a shared
   store.
 
-## 17. Roadmap
+## 18. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -691,5 +735,6 @@ Configuration, security model, evaluation and limitations: [COPILOT.md](COPILOT.
 | 8 — Fleet + access control | ✅ Organizations and sites, fleet overview, invitations and sessions, role- and site-based access on REST and WebSocket, append-only audit log, Settings |
 | 9 — Analytics & energy intelligence | ✅ 15-minute rollups, energy/operations analytics with drill-down, baseline insights, recommendations linked to work orders, baseline-vs-optimised comparison (simulated), CSV and printable reports |
 | 10 — AI Copilot | ✅ Grounded natural-language answers over 20 permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, NL charts, conversations, usage/cost tracking, eval dataset (no live model verified yet) |
+| 11 — Integrations | ✅ MQTT/OPC UA/simulated connectors on the shared ingest path, weather sources, scoped public API with hashed keys and rate limits, signed webhooks via an outbox, CSV import/export, integration health and metrics (simulated external systems only) |
 | Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
-| 11 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 12 — Hardware | ESP32/gateway publisher on the same MQTT contract |

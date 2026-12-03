@@ -185,3 +185,39 @@ suite. To run them against the configured model (this makes paid API calls):
 COPILOT_LIVE_EVAL=1 ANTHROPIC_API_KEY=... TEST_DATABASE_URL=... pytest tests/test_copilot.py -k live
 ```
 
+
+## Integrations API (milestone 11)
+
+Design, setup, signature verification and limitations: [docs/INTEGRATIONS.md](../../docs/INTEGRATIONS.md).
+
+**Management** (`/api/v1/integrations`, session): `integrations.manage` for changes, API keys
+and webhooks; `integrations.view` (site managers) for reading status on their sites.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /integrations/catalog` | Kinds with their configuration schema, API scopes, webhook events, whether webhooks are available |
+| `GET /integrations/health` | Status, last sync, errors and volume for every visible integration; webhook and API-key totals for admins |
+| `GET /integrations/metrics` | Prometheus text (admins) |
+| `GET` · `POST /integrations` | List; create `{kind, name, site_id, config, secret_env?, enabled?}` |
+| `GET` · `PATCH` · `DELETE /integrations/{id}` | Read, change, delete |
+| `POST /integrations/{id}/test` | Probe the connection now (`simulated: true` when nothing external was contacted) |
+| `POST /integrations/{id}/retry` | Reconnect now, skipping the back-off |
+| `GET /integrations/{id}/events` | Recent events (connects, errors, tests) |
+| `GET` · `POST /integrations/api-keys` | List; create (the full key is in this response only) |
+| `POST /integrations/api-keys/{id}/revoke` · `GET …/requests` | Revoke; request log |
+| `GET` · `POST /integrations/webhooks` | List; create (the signing secret is in this response only) |
+| `PATCH` · `DELETE /integrations/webhooks/{id}` | Change; delete |
+| `POST /integrations/webhooks/{id}/rotate-secret` · `/test` · `/retry?delivery_id=` | New secret; queue a test event; re-queue failed deliveries |
+| `GET /integrations/webhooks/{id}/deliveries` | Delivery log |
+| `GET /integrations/import/{machines\|sensors}/template` | CSV template |
+| `POST /integrations/import/{kind}/preview` · `/commit` | `{csv}` → row-level plan; commit creates new rows only, refused (422 with the plan) while any row has an error |
+| `GET /integrations/export/{dataset}` | `machines`, `sensors`, `alerts`, `incidents`, `work_orders`, `environment`; `site_id?`, `since?`, `until?` |
+
+**Public API** (`/api/v1/public`, `X-API-Key: itw_…` or `Authorization: Bearer itw_…`):
+`/me`, `/sites`, `/machines`, `/machines/{id}`, `/machines/{id}/readings`, `POST /telemetry`,
+`/alerts`, `/incidents`, `/work-orders`, `/environment`. Scopes and limits are listed in
+[docs/INTEGRATIONS.md](../../docs/INTEGRATIONS.md#5-public-api).
+
+**Tests:** external systems are simulated (in-process MQTT broker and OPC UA server, mocked HTTP
+transports). Those tests carry the `simulated_external` marker: run them alone with
+`pytest -m simulated_external`, or skip them with `-m "not simulated_external"`.

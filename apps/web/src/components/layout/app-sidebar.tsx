@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bot,
   Boxes,
+  Cable,
   BrainCircuit,
   Factory,
   FlaskConical,
@@ -39,6 +40,7 @@ export const NAV: NavItem[] = [
   { label: "Maintenance", href: "/maintenance", icon: Wrench, available: true },
   { label: "Analytics", href: "/analytics", icon: BarChart3, available: true },
   { label: "Copilot", href: "/copilot", icon: Bot, available: true },
+  { label: "Integrations", href: "/integrations", icon: Cable, available: true },
   { label: "Settings", href: "/settings", icon: Settings, available: true },
 ];
 

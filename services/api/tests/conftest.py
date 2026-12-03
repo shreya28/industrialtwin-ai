@@ -31,6 +31,10 @@ os.environ["MQTT_ENABLED"] = "false"
 os.environ["PREDICTIONS_ENABLED"] = "false"  # tests run predictions explicitly
 os.environ["ALERTS_ENABLED"] = "false"  # tests run the alert engine explicitly
 os.environ["ANALYTICS_ENABLED"] = "false"  # tests run rollups/recommendations explicitly
+# Milestone 11: a test-only key for webhook signing secrets. Tests send webhooks through mock
+# transports, so targets are not resolved unless a test turns the private-address check on.
+os.environ["INTEGRATIONS_SECRET_KEY"] = "test-only-integrations-key-" + "0" * 32
+os.environ["WEBHOOK_ALLOW_PRIVATE_TARGETS"] = "true"
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -48,6 +52,8 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
+    "api_requests, api_keys, webhook_deliveries, webhook_endpoints, environment_readings, "
+    "integration_events, integrations, "
     "copilot_usage, copilot_messages, copilot_conversations, "
     "analytics_recommendations, machine_rollups, analytics_jobs, "
     "invitations, auth_sessions, site_memberships, audit_log, notifications, work_order_events, "

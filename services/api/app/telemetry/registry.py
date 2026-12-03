@@ -29,6 +29,9 @@ class MachineInfo:
     name: str
     machine_type: str
     limits: dict[str, Limit] = field(default_factory=dict)
+    # Milestone 11: lets external sources be held to their own organization and site.
+    site_id: uuid.UUID | None = None
+    organization_id: uuid.UUID | None = None
 
 
 def limits_from_sensors(sensors: list[Sensor]) -> dict[str, Limit]:
@@ -60,7 +63,7 @@ class MachineRegistry:
     async def refresh(self) -> None:
         async with get_sessionmaker()() as session:
             rows = await session.execute(
-                select(Asset, Site.code)
+                select(Asset, Site.code, Site.organization_id)
                 .join(Site, Asset.site_id == Site.id)
                 .where(Site.archived_at.is_(None))  # archived sites stop ingesting
                 .options(selectinload(Asset.sensors))
@@ -73,8 +76,10 @@ class MachineRegistry:
                     name=asset.name,
                     machine_type=asset.asset_type.value,
                     limits=limits_from_sensors(list(asset.sensors)),
+                    site_id=asset.site_id,
+                    organization_id=org_id,
                 )
-                for asset, code in rows
+                for asset, code, org_id in rows
             ]
         self._by_key = {(m.factory_id, m.machine_id): m for m in machines}
         self._by_id = {m.asset_id: m for m in machines}

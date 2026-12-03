@@ -16,6 +16,8 @@ class Permission(StrEnum):
     ORG_MANAGE = "org.manage"  # organization settings; create, archive and delete sites
     USERS_MANAGE_ALL = "users.manage_all"  # invite and manage anyone in the organization
     PLATFORM_CONTROL = "platform.control"  # simulator, model registry, forced evaluations
+    # Milestone 11: connectors, API keys and webhooks belong to the organization.
+    INTEGRATIONS_MANAGE = "integrations.manage"
     # Per site
     SITE_VIEW = "site.view"
     SITE_EDIT = "site.edit"  # name, location, timezone
@@ -31,10 +33,16 @@ class Permission(StrEnum):
     AUDIT_READ = "audit.read"
     SIMULATIONS_RUN = "simulations.run"  # what-if, optimisation, RL episodes, saved runs
     RECOMMENDATIONS_MANAGE = "recommendations.manage"  # accept / reject / complete, generate
+    INTEGRATIONS_VIEW = "integrations.view"  # integration health for your sites
 
 
 ORG_WIDE: frozenset[Permission] = frozenset(
-    {Permission.ORG_MANAGE, Permission.USERS_MANAGE_ALL, Permission.PLATFORM_CONTROL}
+    {
+        Permission.ORG_MANAGE,
+        Permission.USERS_MANAGE_ALL,
+        Permission.PLATFORM_CONTROL,
+        Permission.INTEGRATIONS_MANAGE,
+    }
 )
 
 _P = Permission
@@ -56,6 +64,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
             _P.AUDIT_READ,
             _P.SIMULATIONS_RUN,
             _P.RECOMMENDATIONS_MANAGE,
+            _P.INTEGRATIONS_VIEW,
         }
     ),
     UserRole.MAINTENANCE_ENGINEER: frozenset(

@@ -53,6 +53,8 @@ sites the user can reach.
 | `audit.read` | Read the audit log for your sites | ✓ | ✓ | | | |
 | `simulations.run` | What-if simulations, optimisation, RL episodes, saved runs | ✓ | ✓ | ✓ | | |
 | `recommendations.manage` | Accept, reject and complete analytics recommendations; regenerate them | ✓ | ✓ | ✓ | | |
+| `integrations.manage` *(org-wide)* | Connectors, weather sources, API keys, webhooks: create, configure, test, retry, delete; integration metrics ([docs/INTEGRATIONS.md](INTEGRATIONS.md)) | ✓ | | | | |
+| `integrations.view` | See the status of integrations on your sites | ✓ | ✓ | | | |
 
 ## Who may manage whom
 
