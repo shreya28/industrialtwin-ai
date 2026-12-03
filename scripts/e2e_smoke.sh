@@ -82,9 +82,12 @@ curl -fsS "$API/api/v1/models/current" | json "d['available']" | grep -qx False 
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/predictions/run")
 [[ "$code" == "503" ]] || fail "POST /predictions/run without a model returned $code, expected 503"
 
-step "Historian: replay simulated run-to-failure lives through MQTT (3 per machine)"
+# 4 lives per machine is the minimum the trainer's split needs (test, validation, train).
+# With 3, training only succeeded when ingestion happened to drop readings and the gaps
+# split lives into more pieces.
+step "Historian: replay simulated run-to-failure lives through MQTT (4 per machine)"
 docker compose --profile ml run --rm historian \
-  python -m industrialtwin_sim.historian --lives 3 --max-life-hours 30 --seed 42 \
+  python -m industrialtwin_sim.historian --lives 4 --max-life-hours 30 --seed 42 \
   || fail "historian failed"
 sleep 10 # let the API flush its ingest queue
 
