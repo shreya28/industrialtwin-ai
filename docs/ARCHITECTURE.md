@@ -206,7 +206,10 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
                   ├──1 machine_states    PK asset_id           current state + reasons
                   ├──< machine_predictions  (asset_id, created_at)  model outputs over time
                   ├──< machine_anomalies    (asset_id, started_at)  anomaly episodes
-                  └──< drift_events         (asset_id, detected_at) drift detections
+                  ├──< drift_events         (asset_id, detected_at) drift detections
+                  ├──< alerts ──> incidents ──< incident_events            (M7, RESTRICT)
+                  └──< work_orders ──< work_order_events                   (M7, RESTRICT)
+users ──< notifications;  users referenced by assignments, events and audit_log  (M7)
 ```
 
 | Table | Kind | Status | Notes |
@@ -222,7 +225,12 @@ sites 1 ──< assets 1 ──< sensors (limits)      sensor_readings  PK (sens
 | `machine_anomalies` | relational | **Built** (M5) | one row per anomaly episode: peak severity, status, category, alert, SHAP contributions, residuals, reasons, guard/novelty snapshot |
 | `drift_events` | relational | **Built** (M5) | PSI+KS feature / operating-profile drift and ADWIN changes; statistic, p-value, recommendation |
 | model versions | filesystem | **Built** (M5) | `MODEL_DIR/registry.json` + bundle directories (no table needed) |
-| `maintenance_events` | relational | Planned (M5) | |
+| `users` | relational | **Built** (M7) | people who can be assigned work (name, unique email, role, active); deactivated, never deleted |
+| `alerts` | relational | **Built** (M7) | one row per alert; partial unique index `(asset_id, rule, dedup_key) WHERE status <> 'resolved'` = at most one open alert per condition; source type/id, evidence, `simulated`, first/last seen, `cleared_since`, occurrences |
+| `incidents`, `incident_events` | relational | **Built** (M7) | identity `number` (INC-n), lifecycle timestamps, root cause/resolution; append-only event history |
+| `work_orders`, `work_order_events` | relational | **Built** (M7) | identity `number` (WO-n), priority, status, due/scheduled/started/completed, `recommendation_key`, links to incident/alert/prediction; append-only history |
+| `notifications` | relational | **Built** (M7) | in-app inbox per user; partial index on unread |
+| `audit_log` | relational | **Built** (M7) | who (NULL = system) did what to which record, with `[old, new]` changes |
 
 **Why both `machine_readings` (wide) and `sensor_readings` (narrow)?** A machine frame always
 carries the same seven metrics, so a wide row is compact, inserts as one row and feeds ML
@@ -447,16 +455,228 @@ ml/industrialtwin_ml/twin/
   the URL), an optimisation-recommendations section on machine pages and a "Twin simulation"
   card in the 3D twin's machine panel linking into the lab.
 
-## 12. Security
+## 12. Alerting, incidents and maintenance workflows (milestone 7)
+
+```
+ machine_states ─┐                       ┌─> alerts (one open per condition) ─> notifications (critical)
+ predictions ────┼─> rules (pure) ─> reconcile ─┤
+ anomaly episodes┘   conditions        (engine)  └─> audit_log
+                                                     │
+                        people ─> incidents ─> incident_events / work_orders ─> work_order_events
+ predictions + anomalies ─> recommendations ─> work orders (one open per recommendation)
+```
+
+- **Rules** (`app/operations/rules.py`, pure, unit-tested) turn what milestones 2–5 already
+  produce into *conditions*, each keyed by `(machine, rule, dedup_key)`: sensor limits via the
+  machine state, offline, failure risk sustained over the last two predictions, wear/RUL from
+  the latest prediction (≤ `3 × PREDICTION_INTERVAL_S`, min 5 min old), and one condition per
+  open anomaly episode. An offline machine raises only the offline condition.
+- **Engine** (`app/operations/engine.py`) runs every `ALERT_INTERVAL_S` in the API process:
+  load facts → conditions → `reconcile` with the unresolved alerts (locked `FOR UPDATE`).
+  New condition → new alert. Present condition → update the same alert (severity follows the
+  condition; worse than acknowledged → active again; `peak_severity` kept). Absent condition →
+  `cleared_since`, then resolved after `ALERT_CLEAR_HOLD_S`; a return within the hold counts
+  another occurrence of the same alert. The partial unique index is the backstop: two
+  concurrent evaluations cannot both insert the same open alert. Each run also sends due-date
+  reminders for work orders due within `MAINTENANCE_NOTICE_H` (once per due date).
+- **Incidents and work orders** (`app/operations/incidents.py`, routes): lifecycles in
+  `lifecycle.py` (transition tables shared with the web app's buttons). Every status change,
+  assignment, note and link writes an event (timeline) and an audit entry in the same
+  transaction; notifications are created in that transaction and delivered after commit.
+- **Recommendations** (`recommend.py`): wear/RUL, sustained high failure risk and known-fault
+  anomaly episodes, each with a priority, due date and a stable key; a key with an open work
+  order is not offered again and cannot be ordered twice (409).
+- **Notifications** (`notify.py`): a `Channel` protocol; only `InAppChannel` exists (rows in
+  `notifications` + a `notifications` WebSocket event naming the recipients).
+  `NOTIFICATION_CHANNELS` is validated at startup, so a configured `email` fails loudly rather
+  than silently doing nothing.
+- **Acting user:** in milestone 7 an asserted `X-Acting-User` header. Since milestone 8,
+  `ActorDep` (`app/api/actor.py`) is the signed-in user (section 13), and the routes were
+  unchanged apart from their access checks.
+- **History is preserved:** alerts, incidents and work orders `RESTRICT` deleting their
+  machine; users are deactivated, never deleted.
+- **Web:** `/operations` (summary, Alerts, Incidents, Machines), `/incidents/[id]`,
+  `/maintenance`, `/maintenance/[id]`, a notification bell in the header, and an
+  alerts/incidents/maintenance section on machine pages. Since M8, Team and the audit log live
+  in `/settings`.
+
+## 13. Organizations, sites and access control (milestone 8)
+
+```
+ organizations ─┬─ sites ─── assets ── sensors, readings, states, predictions, anomalies,
+                │    │                  alerts, incidents, work orders (site via the asset)
+                │    └── site_memberships ── users (role) ── auth_sessions, invitations
+                └─ audit_log (organization + site, filled by trigger; append-only)
+```
+
+- **Tenancy.** An organization owns sites, and everything operational reaches its site through
+  its asset. Users belong to one organization and have one role
+  (`app/auth/permissions.py`: role → permissions; organization-wide vs per-site permissions;
+  the ranks used for "manage only lower roles"). Memberships list the sites a non-admin may
+  act on; organization admins reach all sites of their organization.
+- **Sessions** (`app/auth/service.py`):
+  - `secrets.token_urlsafe(32)`, stored as SHA-256 in `auth_sessions` with expiry, last-seen
+    time and revocation.
+  - Sent as the `itw_session` httpOnly SameSite=Lax cookie (Secure outside development), or
+    as `Authorization: Bearer` for scripts. The token is returned in the body only when
+    `issue_token` is set.
+  - Passwords use `hashlib.scrypt` with per-user salts, constant-time comparison, and a dummy
+    hash for unknown emails.
+  - A per-email failure throttle answers 429.
+  - Invitations are one-time tokens stored as hashes; issuing a new one revokes the old.
+- **Request access** (`app/api/access.py`). `current_access` resolves the session into an
+  `Access` holding the user, organization, reachable sites and whether this is the platform
+  organization. It also refuses a cookie-authenticated unsafe method from a foreign `Origin`.
+  Routes then use:
+  - `access.require(permission, site_id)` → 403;
+  - `access.site_filter(column)` / `site_scope()` for lists, applied before paging;
+  - `scoped_asset()` / `scoped_record()` / `access.require_site()`, which answer 404 for
+    records and sites the caller can't reach, so existence never leaks;
+  - `access.require_writable()` → 409 for archived sites.
+- **Platform controls.** The simulator, model registry and forced evaluation/prediction runs
+  are deployment-wide, so `platform.control` holds only for admins of the platform
+  organization (`PLATFORM_ORG_SLUG`).
+- **Real time** (`app/telemetry/hub.py`, `routes/live.py`):
+  - Each subscriber has an event filter; `publish` encodes per filtered subscriber, and an
+    event is withheld if the filter fails.
+  - `SiteView` maps factory codes and asset ids to the caller's non-archived sites.
+  - `alerts` and `notifications` events carry no payload beyond "refetch", and only reach
+    recipients.
+  - The socket re-checks its session every 15 s and closes with 1008.
+- **Notifications** go to active members of the alert's site in the same organization.
+  Responders are operators, maintenance engineers and site managers; technicians are
+  maintenance engineers.
+- **Fleet overview** (`routes/fleet.py`):
+  - one query per concern over the caller's sites: machine states, the latest prediction per
+    machine (`DISTINCT ON`), and energy and utilisation from per-minute average power (kWh =
+    Σ avg kW / 60);
+  - also alert, incident and work-order counts within the range;
+  - metrics without source data are returned in `unavailable` with a reason.
+- **Audit** (`app/operations/audit.py`): every write adds a row in the same transaction.
+  Triggers fill the site and organization from the entity when the writer didn't, and reject
+  `UPDATE`/`DELETE`, so the log is append-only even against direct SQL.
+- **Web** (`apps/web/src/components/auth/`):
+  - `AuthProvider` loads `/auth/me`, redirects to `/login?next=` on 401 or a 1008 close, and
+    keeps the header's site choice. The choice is added as `site_id` to scoped GETs (see
+    `scopedPath` in `lib/api.ts`), and `SiteScoped` remounts views when it changes.
+  - `can()` mirrors the server's rules for display only.
+  - `RequirePermission` / `AccessDenied` show what is missing.
+- **Migration 0008** keeps all data: one `default` organization, M7 roles mapped, existing
+  users given every existing site, audit rows attributed. Tests run upgrade → downgrade →
+  upgrade.
+
+## 14. Analytics and energy intelligence (milestone 9)
+
+```
+machine_readings ──(RollupJob, 60 s, BRIN on received_at)──▶ machine_rollups (15-min sums)
+                                                                  │
+          scope.resolve (sites, range, granularity) ─▶ metrics.collect (one GROUP BY)
+                                                                  │
+        energy · operations · insights ─▶ recommendations (RecommendationJob, 15 min)
+                 │                                   └─▶ work orders (M7) on accept
+                 └─ optimization (M6 optimiser, simulated) · report · CSV
+```
+
+Formulas, thresholds and limitations: [ANALYTICS.md](ANALYTICS.md).
+
+- **Rollups** (`app/analytics/rollup.py`, migration `0009`):
+  - Raw readings are averaged per minute, then summed into 15-minute buckets of additive
+    fields: reporting, running and state minutes, power and its minutes, peak 1-minute power,
+    load, temperature, vibration, health, and simulated minutes.
+  - Duplicates collapse on the readings primary key; mixed sampling rates count each minute
+    once; gaps add nothing.
+  - The refresh is incremental and idempotent. Readings received since the watermark mark
+    their buckets for recomputation, so late data lands in the right bucket.
+- **Scope** (`app/analytics/scope.py`): every endpoint (dashboard, CSV, report, optimisation)
+  resolves its filters the same way:
+  - machines within the caller's sites (404 otherwise);
+  - range limits: ≤ 366 days, hourly ≤ 31 days;
+  - periods in the site's time zone;
+  - `site_scope()` gives background jobs the same per-site scope.
+- **Metrics** (`app/analytics/metrics.py`):
+  - One grouped query per request over the rollups, plus small indexed lookups: first reading
+    per machine, incidents, work orders, predictions, anomalies.
+  - `Agg` sums combine machines, sites and periods exactly, so averages are ratios of sums.
+- **Insights** (`app/analytics/insights.py`): the range is compared with the preceding baseline:
+  - load-normalised energy regression (`regr_slope`/`regr_intercept` in SQL);
+  - availability, time outside limits, model degradation trend and anomaly episodes.
+  - Open M7 alerts that already cover a condition are linked (`already_alerted`), not
+    duplicated.
+- **Recommendations** (`app/analytics/recommendations.py`, `analytics_recommendations`):
+  - A partial unique index keeps one open recommendation per machine and condition.
+  - Conditions handled by M7 alerts or predictive-maintenance work orders are skipped.
+  - Accepting can open a work order (`recommendation_key = analytics:AR-n`); completing that
+    order completes the recommendation.
+  - Every change is audited.
+- **Optimisation** (`app/analytics/optimization.py`):
+  - Calls the Simulation Lab's `_context`/`_optimize` per machine (≤ 12), so the M6 optimiser
+    is reused rather than copied.
+  - Measured power is shown beside the result and kept separate from the simulated figures.
+  - No simulator or machine commands are issued.
+- **Web** (`apps/web/src/components/analytics/`):
+  - `/analytics` has Energy, Operations, Insights & recommendations, and Optimisation tabs.
+  - Filters live in the URL; the breadcrumb drills down organization → site → machine.
+  - CSV downloads.
+  - `/analytics/report` is a light print layout fed by `GET /analytics/report`.
+
+## 15. AI Copilot (milestone 10)
+
+```
+/copilot · machine Diagnose · Ask Copilot buttons
+        │ POST /copilot/conversations/{id}/messages {content, context}
+        ▼
+agent.answer ─▶ LLMProvider (Anthropic Messages API; none → grounded planner)
+        │  tool_use                       ▲ tool_result (labelled untrusted data)
+        ▼                                 │
+run_tool ─ Pydantic args ─▶ InternalApi (in-process ASGI, caller's token) ─▶ existing /api/v1 routes
+        │                                                        (role + site checks unchanged)
+        ▼
+copilot_messages (sources, tool calls, site_ids) · copilot_usage (tokens, latency, cost, errors)
+```
+
+Configuration, security model, evaluation and limitations: [COPILOT.md](COPILOT.md).
+
+- **No new data access.** The 20 tools call the existing machine, prediction, anomaly, alert,
+  incident, work-order, fleet, analytics and simulation endpoints in-process, using the
+  caller's own session. Authorization is therefore the routes' own. There is no SQL and no
+  write tool, and nothing is sent to machinery.
+- **Agent loop** (`app/copilot/agent.py`):
+  - the tool budget is `COPILOT_MAX_TOOL_CALLS`; after that, `tool_choice: none` forces an
+    answer;
+  - the whole loop is bounded by a timeout;
+  - a grounding check flags record identifiers no tool returned;
+  - provider errors, timeouts and an exhausted daily budget fall back to grounded mode.
+- **Grounded mode** (`app/copilot/planner.py`): keyword intent → the same tools → rendered
+  facts. It is used without a key and as the fallback.
+- **Diagnosis** (`app/copilot/diagnosis.py`): facts, predictions and unavailable evidence are
+  gathered with the same tools and kept apart. The model writes only the interpretation, and
+  only when one is configured.
+- **Data** (migration `0010`): `copilot_conversations` (owner-only), `copilot_messages`
+  (content, sources, tool-call log, chart, sites used) and `copilot_usage` (one row per
+  request). Rate limits and token budgets are counted from `copilot_usage`, so they hold
+  across API processes.
+- **Web** (`apps/web/src/components/copilot/`):
+  - `/copilot` has three tabs: Ask (conversations, sources, charts, retry), Maintenance
+    assistant (draft → confirm → work order) and Usage.
+  - A diagnosis panel on machine pages.
+  - Ask Copilot actions on the fleet, alert, incident and analytics pages.
+
+## 16. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
-- **No authentication yet (M7):** REST write endpoints, simulator control and the WebSocket
-  stream are open to anyone who can reach the API; Mosquitto accepts anonymous clients. Local
-  development only. Before any shared deployment: JWT/RBAC on the API, Mosquitto password
-  file + ACLs (devices may only publish to their own telemetry topic) and TLS on 8883.
+- Since M8, every route except health needs a session, and access is enforced per role and
+  site on the server and on the WebSocket (section 13,
+  [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md)).
+- The Copilot acts only through the API as the signed-in user. Record text reaches the model
+  as labelled, untrusted data, and the LLM key comes from `ANTHROPIC_API_KEY` only
+  (section 15, [COPILOT.md](COPILOT.md#security)).
+- Mosquitto still accepts anonymous clients. Before any shared deployment it needs a password
+  file and ACLs (devices may only publish to their own telemetry topic), plus TLS on 8883.
+- The sign-in throttle and the live hub are per process: scaling the API out needs a shared
+  store.
 
-## 13. Roadmap
+## 17. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -467,5 +687,9 @@ ml/industrialtwin_ml/twin/
 | 4 — Predictive maintenance | ✅ Historian, feature pipeline, forecasts/degradation/failure risk/RUL (RF/XGBoost/GB vs baselines), prediction API, AI Insights + twin integration (synthetic data) |
 | 5 — Anomaly intelligence | ✅ Load-conditioned multivariate detection (IF, MCD, autoencoder), known/unseen/uncertain, SHAP, drift (PSI/KS/ADWIN), registry with gated promotion and rollback, Anomalies page + machine/twin integration (synthetic data) |
 | 6 — Simulation & optimisation | ✅ What-if simulation on the twin, Simulation Lab, multi-objective optimisation, explained recommendations, RL control (PPO) vs conventional baselines; simulation only, physical control disabled |
-| 7 — Auth + mobile alerts | JWT/RBAC, broker ACLs, push notifications |
-| 8 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 7 — Alerting & maintenance workflows | ✅ Alert engine (dedup, escalation, auto-resolve), incidents, predictive maintenance work orders, in-app notifications, audit log, Operations/Maintenance pages |
+| 8 — Fleet + access control | ✅ Organizations and sites, fleet overview, invitations and sessions, role- and site-based access on REST and WebSocket, append-only audit log, Settings |
+| 9 — Analytics & energy intelligence | ✅ 15-minute rollups, energy/operations analytics with drill-down, baseline insights, recommendations linked to work orders, baseline-vs-optimised comparison (simulated), CSV and printable reports |
+| 10 — AI Copilot | ✅ Grounded natural-language answers over 20 permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, NL charts, conversations, usage/cost tracking, eval dataset (no live model verified yet) |
+| Next — External notifications | Email and mobile push channels, invitation emails, broker ACLs |
+| 11 — Hardware | ESP32/gateway publisher on the same MQTT contract |

@@ -5,8 +5,11 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import select
 
-from app.api.deps import PaginationDep, SessionDep, commit, get_or_404, paginate
+from app.api.access import Access, AccessDep
+from app.api.deps import PaginationDep, SessionDep, commit, paginate
+from app.auth.permissions import Permission
 from app.models import Asset, Sensor, SensorReading, SensorType
+from app.operations.audit import audit
 from app.schemas.common import Page
 from app.schemas.sensor import (
     ReadingPoint,
@@ -25,6 +28,23 @@ router = APIRouter(prefix="/sensors", tags=["sensors"])
 CONFLICT = "A sensor with this tag already exists on this asset"
 IN_USE = "Sensor has recorded readings; deactivate it instead (is_active=false)"
 
+
+async def _sensor(
+    session: SessionDep, access: Access, sensor_id: uuid.UUID
+) -> tuple[Sensor, Asset]:
+    """A sensor on a machine the caller may see; 404 otherwise."""
+    sensor = await session.get(Sensor, sensor_id)
+    asset = await session.get(Asset, sensor.asset_id) if sensor else None
+    if sensor is None or asset is None or asset.site_id not in access.sites:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Sensor not found")
+    return sensor, asset
+
+
+def _configure(access: Access, asset: Asset) -> None:
+    access.require(Permission.MACHINES_CONFIGURE, asset.site_id)
+    access.require_writable(asset.site_id)
+
+
 MAX_READINGS_WINDOW = timedelta(days=7)
 DEFAULT_READINGS_WINDOW = timedelta(hours=1)
 
@@ -32,12 +52,18 @@ DEFAULT_READINGS_WINDOW = timedelta(hours=1)
 @router.get("", response_model=Page[SensorRead])
 async def list_sensors(
     session: SessionDep,
+    access: AccessDep,
     page: PaginationDep,
     asset_id: uuid.UUID | None = None,
     sensor_type: SensorType | None = None,
     is_active: bool | None = None,
 ) -> Page[SensorRead]:
-    stmt = select(Sensor).order_by(Sensor.tag, Sensor.id)
+    stmt = (
+        select(Sensor)
+        .join(Asset, Asset.id == Sensor.asset_id)
+        .where(access.site_filter(Asset.site_id))
+        .order_by(Sensor.tag, Sensor.id)
+    )
     if asset_id:
         stmt = stmt.where(Sensor.asset_id == asset_id)
     if sensor_type:
@@ -57,10 +83,12 @@ async def list_sensors(
 @router.get("/latest", response_model=list[LatestByMachine])
 async def latest_readings(
     session: SessionDep,
+    access: AccessDep,
     factory_id: Annotated[str | None, Query(max_length=32)] = None,
+    site_id: uuid.UUID | None = None,
 ) -> list[LatestByMachine]:
     """The most recent telemetry frame from every machine that has reported."""
-    rows = await machine_rows(session, factory_id=factory_id)
+    rows = await machine_rows(session, factory_id=factory_id, site_ids=access.site_scope(site_id))
     return [
         LatestByMachine(
             id=r.asset.id,
@@ -77,24 +105,39 @@ async def latest_readings(
 
 
 @router.post("", response_model=SensorRead, status_code=status.HTTP_201_CREATED)
-async def create_sensor(body: SensorCreate, session: SessionDep) -> Sensor:
-    if await session.get(Asset, body.asset_id) is None:
+async def create_sensor(body: SensorCreate, session: SessionDep, access: AccessDep) -> Sensor:
+    asset = await session.get(Asset, body.asset_id)
+    if asset is None or asset.site_id not in access.sites:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "asset_id does not exist")
-    sensor = Sensor(**body.model_dump())
+    _configure(access, asset)
+    sensor = Sensor(id=uuid.uuid4(), **body.model_dump())
     session.add(sensor)
+    audit(
+        session,
+        action="sensor.created",
+        entity_type="sensor",
+        entity_id=sensor.id,
+        actor_id=access.user.id,
+        site_id=asset.site_id,
+        machine=asset.tag,
+        tag=sensor.tag,
+    )
     await commit(session, conflict=CONFLICT, in_use=IN_USE)
     await session.refresh(sensor)
     return sensor
 
 
 @router.get("/{sensor_id}", response_model=SensorRead)
-async def get_sensor(sensor_id: uuid.UUID, session: SessionDep) -> Sensor:
-    return await get_or_404(session, Sensor, sensor_id)
+async def get_sensor(sensor_id: uuid.UUID, session: SessionDep, access: AccessDep) -> Sensor:
+    return (await _sensor(session, access, sensor_id))[0]
 
 
 @router.patch("/{sensor_id}", response_model=SensorRead)
-async def update_sensor(sensor_id: uuid.UUID, body: SensorUpdate, session: SessionDep) -> Sensor:
-    sensor = await get_or_404(session, Sensor, sensor_id)
+async def update_sensor(
+    sensor_id: uuid.UUID, body: SensorUpdate, session: SessionDep, access: AccessDep
+) -> Sensor:
+    sensor, asset = await _sensor(session, access, sensor_id)
+    _configure(access, asset)
     changes = body.changes()
 
     # Validate thresholds against the merged result, not just the patch.
@@ -107,16 +150,40 @@ async def update_sensor(sensor_id: uuid.UUID, body: SensorUpdate, session: Sessi
     if errors := threshold_errors(merged):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(errors))
 
-    for field, value in changes.items():
+    diff = {k: (getattr(sensor, k), v) for k, v in changes.items() if getattr(sensor, k) != v}
+    for field, (_, value) in diff.items():
         setattr(sensor, field, value)
+    if diff:
+        audit(
+            session,
+            action="sensor.updated",
+            entity_type="sensor",
+            entity_id=sensor.id,
+            actor_id=access.user.id,
+            site_id=asset.site_id,
+            machine=asset.tag,
+            tag=sensor.tag,
+            fields=diff,
+        )
     await commit(session, conflict=CONFLICT, in_use=IN_USE)
     await session.refresh(sensor)
     return sensor
 
 
 @router.delete("/{sensor_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_sensor(sensor_id: uuid.UUID, session: SessionDep) -> Response:
-    sensor = await get_or_404(session, Sensor, sensor_id)
+async def delete_sensor(sensor_id: uuid.UUID, session: SessionDep, access: AccessDep) -> Response:
+    sensor, asset = await _sensor(session, access, sensor_id)
+    _configure(access, asset)
+    audit(
+        session,
+        action="sensor.deleted",
+        entity_type="sensor",
+        entity_id=sensor.id,
+        actor_id=access.user.id,
+        site_id=asset.site_id,
+        machine=asset.tag,
+        tag=sensor.tag,
+    )
     await session.delete(sensor)
     await commit(session, conflict=CONFLICT, in_use=IN_USE)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -126,12 +193,13 @@ async def delete_sensor(sensor_id: uuid.UUID, session: SessionDep) -> Response:
 async def get_readings(
     sensor_id: uuid.UUID,
     session: SessionDep,
+    access: AccessDep,
     start: Annotated[datetime | None, Query(description="Inclusive. Default: end - 1 hour")] = None,
     end: Annotated[datetime | None, Query(description="Exclusive. Default: now")] = None,
     limit: Annotated[int, Query(ge=1, le=10_000)] = 1_000,
 ) -> ReadingSeries:
     """Raw readings for one sensor in a time window (max 7 days), oldest first."""
-    sensor = await get_or_404(session, Sensor, sensor_id)
+    sensor, _ = await _sensor(session, access, sensor_id)
 
     end = _aware(end) if end else datetime.now(UTC)
     start = _aware(start) if start else end - DEFAULT_READINGS_WINDOW

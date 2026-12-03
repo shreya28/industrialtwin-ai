@@ -41,9 +41,11 @@ class SiteUpdate(PatchModel):
 
 class SiteRead(ORMModel):
     id: uuid.UUID
+    organization_id: uuid.UUID
     code: str
     name: str
     location: str | None
     timezone: str
+    archived_at: datetime | None
     created_at: datetime
     updated_at: datetime

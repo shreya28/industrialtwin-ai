@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, RedisDsn
+from pydantic import Field, PostgresDsn, RedisDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -62,8 +62,78 @@ class Settings(BaseSettings):
     # lab endpoints return 503. RL policies are read from <MODEL_DIR>/rl/<machine>/.
     fleet_file: str | None = None
 
+    # --- Alerts, incidents and maintenance (milestone 7) ---
+    alerts_enabled: bool = True
+    # How often the alert engine re-evaluates every machine's conditions.
+    alert_interval_s: float = Field(default=15.0, ge=1, le=3_600)
+    # A condition must stay absent this long before its alert resolves itself, so a value
+    # hovering at a limit updates one alert instead of opening a new one each time.
+    alert_clear_hold_s: float = Field(default=60.0, ge=0, le=24 * 3_600)
+    # Remind assignees of work orders due within this many hours.
+    maintenance_notice_h: float = Field(default=24.0, ge=0, le=24 * 30)
+    # Comma-separated delivery channels. Only "in_app" exists; email/push are not built.
+    notification_channels: str = "in_app"
+
+    # --- Analytics (milestone 9) ---
+    # Background jobs: 15-minute rollups of new readings, and recommendation generation.
+    analytics_enabled: bool = True
+    analytics_interval_s: float = Field(default=60.0, ge=5, le=3_600)
+    recommendation_interval_s: float = Field(default=900.0, ge=60, le=24 * 3_600)
+
+    # --- AI Copilot (milestone 10) ---
+    # Provider: "anthropic" (needs ANTHROPIC_API_KEY, read by the Anthropic SDK) or "none".
+    # Without a working provider the copilot still answers in grounded fallback mode: facts
+    # from the same tools, rendered without a language model.
+    copilot_enabled: bool = True
+    copilot_provider: Literal["anthropic", "none"] = "anthropic"
+    anthropic_api_key: SecretStr | None = None
+    # Model routing: the main model answers questions and writes diagnoses; the fast model
+    # titles conversations.
+    copilot_model: str = "claude-opus-5-5"
+    copilot_fast_model: str = "claude-haiku-5-5"
+    copilot_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    copilot_diagnosis_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    copilot_max_tokens: int = Field(default=8_000, ge=256, le=64_000)
+    copilot_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    copilot_max_tool_calls: int = Field(default=10, ge=1, le=40)
+    # Per-user limits, counted from the usage log (so they hold across API processes).
+    copilot_requests_per_minute: int = Field(default=10, ge=1, le=1_000)
+    copilot_daily_token_limit: int = Field(default=400_000, ge=1_000)
+    # Estimated cost, USD per million tokens: "model=input/output[/cache_read],..." (cache
+    # reads are priced as input when no cache price is given, so estimates err high).
+    # Defaults are list prices at the time of writing; override when they change.
+    copilot_prices: str = (
+        "claude-opus-5-5=4/20/0.2,claude-haiku-5-5=0.1/0.5,claude-sonnet-5-5=2/10/0.1"
+    )
+
+    # --- Organizations and access control (milestone 8) ---
+    # Signed-in sessions last this long (then the user signs in again).
+    session_ttl_hours: float = Field(default=12.0, gt=0, le=24 * 30)
+    # Mark the session cookie Secure (HTTPS only). Defaults to on outside development/test.
+    session_cookie_secure: bool | None = None
+    # Invitation links expire after this many hours.
+    invitation_ttl_hours: float = Field(default=72.0, gt=0, le=24 * 30)
+    # Failed sign-ins per email (per API process) before a short lock-out.
+    login_max_failures: int = Field(default=5, ge=1, le=100)
+    login_lockout_s: float = Field(default=300.0, ge=0, le=24 * 3_600)
+    # The organization whose admins control deployment-wide things: the simulator, the model
+    # registry and forced evaluations. Fleet registration also puts sites here.
+    platform_org_slug: str = "default"
+    # Base URL of the web app, used to build invitation links.
+    web_base_url: str = "http://localhost:3000"
+
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
+
+    @property
+    def notification_channel_list(self) -> list[str]:
+        return [c.strip() for c in self.notification_channels.split(",") if c.strip()]
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.environment not in ("development", "test")
 
     @property
     def cors_origin_list(self) -> list[str]:

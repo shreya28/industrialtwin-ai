@@ -62,6 +62,7 @@ class MachineRegistry:
             rows = await session.execute(
                 select(Asset, Site.code)
                 .join(Site, Asset.site_id == Site.id)
+                .where(Site.archived_at.is_(None))  # archived sites stop ingesting
                 .options(selectinload(Asset.sensors))
             )
             machines = [
