@@ -7,7 +7,16 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 6 — digital-twin simulation and optimisation.** The Simulation
+> **Current stage: Milestone 7 — intelligent alerting, incidents and predictive maintenance
+> workflows.** An alert engine turns sensor limits, offline machines, sustained failure risk,
+> predicted wear / remaining life and anomaly episodes into deduplicated alerts that escalate,
+> and resolve themselves when the condition clears. People acknowledge alerts, escalate them
+> into incidents (open → acknowledged → investigating → resolved → closed, with assignment,
+> notes and a full timeline), and turn the models' maintenance recommendations into work
+> orders (pending → scheduled → in progress → completed). In-app notifications and an audit log
+> cover every change. **There is no sign-in yet:** the person you "act as" is not
+> authenticated. Email and push notifications are not built.
+> Builds on **Milestone 6 — digital-twin simulation and optimisation.** The Simulation
 > Lab runs what-if scenarios on a machine's twin, compares them with the current operating
 > point, searches for operating points that balance energy, machine health, efficiency and
 > downtime risk, explains its recommendations, and compares a reinforcement-learning
@@ -308,6 +317,56 @@ results describe that model, not a real machine. Methods and measured results, i
 where the RL agent does worse than a simple controller, are in
 [ml/README.md](ml/README.md#milestone-6--digital-twin-simulation-and-optimisation).
 
+## Alerting, incidents and maintenance (milestone 7)
+
+- **Operations** (`/operations`): counts of unresolved critical issues, active alerts by
+  severity, open incidents and pending/overdue work orders; tabs for **Alerts**, **Incidents**,
+  **Machines** (alert/incident/maintenance history per machine), **Team** and the **Audit log**.
+  Every list filters, searches, sorts and pages on the server.
+- **Alerts** come from the alert engine (every 15 s, or *Evaluate now*): sensor limits via the
+  machine state (degraded → info, warning → warning, critical → critical), offline machines
+  (high), failure risk high/elevated on **two consecutive** predictions (high/warning),
+  predicted wear and remaining life (RUL ≤ 24 h critical, ≤ 72 h high; wear ≥ 0.6 high,
+  ≥ 0.4 warning) and open anomaly episodes (one alert per episode). One unresolved alert per
+  machine and condition, enforced by a partial unique index; an alert that worsens after
+  being acknowledged becomes active again; when the condition is gone for 60 s it resolves
+  itself. Each alert links to where it came from on the machine page and says whether it was
+  raised from **simulated** telemetry.
+- **Incidents** (`/incidents/{id}`) are opened from alerts or by hand, assigned to people,
+  and moved through open → acknowledged → investigating → resolved (resolution required) →
+  closed; resolved incidents can be reopened. The timeline records every status change,
+  assignment, note, linked alert and work order; time to acknowledge and resolve are shown.
+- **Maintenance** (`/maintenance`) lists what the predictive models recommend now (wear,
+  sustained failure risk, known-fault anomalies) with a priority and due date, and creates a
+  work order from a recommendation in one click (a recommendation with an open work order is
+  hidden and can't be ordered twice). Work orders are scheduled (date required), started and
+  completed (notes required); technicians are reminded 24 h before the due date. Machine pages
+  show active alerts, open incidents, open work orders and the full timeline.
+- **Notifications** (bell in the top bar): critical alerts, incident assignments and status
+  changes, high/critical incidents, work-order assignments and due-date reminders, with unread
+  counts and mark-as-read. **In-app only** — the delivery layer has a channel interface for
+  email and push, but neither is implemented.
+- **People and the acting user:** Operations → Team holds the people who can be assigned work
+  (operator, technician, engineer, manager). Until authentication exists, the browser sends the
+  person you choose under "Acting as" in an `X-Acting-User` header; it labels changes in the
+  audit log and timelines and selects your notifications. It is **not** access control.
+
+**Database migration:** milestone 7 adds migration `0007` (users, alerts, incidents, work
+orders, their event histories, notifications and the audit log; existing tables are
+unchanged). Docker Compose applies it on start (`api-init`), but only if that image is
+rebuilt too: use `docker compose up -d --build`, or include `api-init` when building by
+service (`docker compose build api api-init`). Locally:
+
+```bash
+cd services/api && .venv/bin/alembic upgrade head
+```
+
+Alert thresholds use the predictive models, which were trained on simulated data; tune
+`ALERT_INTERVAL_S`, `ALERT_CLEAR_HOLD_S` and `MAINTENANCE_NOTICE_H` (see
+[services/api/.env.example](services/api/.env.example); Docker Compose reads them from the root
+`.env`). API reference:
+[services/api/README.md](services/api/README.md#operations-api-milestone-7).
+
 ## Quality checks
 
 ```bash
@@ -330,15 +389,19 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 4 | Predictive maintenance: forecasts, degradation, failure risk, RUL (RF/XGBoost/GB vs baselines) | ✅ Done (synthetic data) |
 | 5 | Anomaly detection (Isolation Forest, Mahalanobis, autoencoder), known/unseen/uncertain, SHAP, drift (PSI, KS, ADWIN), champion/challenger with gated promotion and rollback | ✅ Done (synthetic data) |
 | 6 | Digital-twin simulation and optimisation: what-if, Simulation Lab, multi-objective optimisation, explained recommendations, RL control vs conventional baselines | ✅ Done (simulation only) |
-| 7 | Auth (JWT/RBAC) and mobile push alerts | Planned |
-| 8 | Real IoT hardware over the same MQTT contract | Planned |
+| 7 | Intelligent alerting, incidents, predictive maintenance work orders, in-app notifications, audit log | ✅ Done (in-app notifications only) |
+| 8 | Authentication (JWT/RBAC) replacing the asserted acting user; email and mobile push notifications | Planned |
+| 9 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
 - No credentials are committed; all configuration is via environment variables.
-- **No authentication yet (milestone 7).** The REST write endpoints, the simulator controls and
+- **No authentication yet (milestone 8).** The REST write endpoints, the simulator controls and
   the WebSocket stream are open to anyone who can reach the API, and Mosquitto accepts
   anonymous clients. This is a local development setup — do not expose it publicly.
+- The `X-Acting-User` header (milestone 7) is asserted by the client and **not verified**:
+  anyone can act as anyone, and anyone can read any person's notifications. It exists only to
+  attribute changes until authentication replaces it.
 - Telemetry from unregistered machines is rejected, never auto-registered.
 - `amqtt` is only suggested as a local stand-in broker. It does not keep sessions for anonymous
   clients (so readings published during an API restart are lost, unlike with Mosquitto) and it

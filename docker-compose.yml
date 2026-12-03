@@ -71,6 +71,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       MQTT_HOST: mqtt
       MQTT_PORT: 1883
+      ALERT_INTERVAL_S: ${ALERT_INTERVAL_S:-15}
+      ALERT_CLEAR_HOLD_S: ${ALERT_CLEAR_HOLD_S:-60}
+      MAINTENANCE_NOTICE_H: ${MAINTENANCE_NOTICE_H:-24}
     volumes:
       - ./services/simulator/fleet.json:/fleet/fleet.json:ro
     command: >-

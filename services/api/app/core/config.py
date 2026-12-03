@@ -62,8 +62,24 @@ class Settings(BaseSettings):
     # lab endpoints return 503. RL policies are read from <MODEL_DIR>/rl/<machine>/.
     fleet_file: str | None = None
 
+    # --- Alerts, incidents and maintenance (milestone 7) ---
+    alerts_enabled: bool = True
+    # How often the alert engine re-evaluates every machine's conditions.
+    alert_interval_s: float = Field(default=15.0, ge=1, le=3_600)
+    # A condition must stay absent this long before its alert resolves itself, so a value
+    # hovering at a limit updates one alert instead of opening a new one each time.
+    alert_clear_hold_s: float = Field(default=60.0, ge=0, le=24 * 3_600)
+    # Remind assignees of work orders due within this many hours.
+    maintenance_notice_h: float = Field(default=24.0, ge=0, le=24 * 30)
+    # Comma-separated delivery channels. Only "in_app" exists; email/push are not built.
+    notification_channels: str = "in_app"
+
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
+
+    @property
+    def notification_channel_list(self) -> list[str]:
+        return [c.strip() for c in self.notification_channels.split(",") if c.strip()]
 
     @property
     def cors_origin_list(self) -> list[str]:

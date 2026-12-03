@@ -1,0 +1,117 @@
+"""Notifications: who is told about what, and through which channels.
+
+Architecture (extensible):
+
+* ``NotificationService.notify`` decides the recipients and writes one ``Notification``
+  row per recipient (the in-app inbox is the system of record).
+* Each configured ``Channel`` then delivers the same notifications. Only ``in_app`` exists:
+  it publishes a live event so open browsers refresh their unread count.
+* Email or mobile push would be new ``Channel`` implementations registered in ``CHANNELS``
+  and enabled with ``NOTIFICATION_CHANNELS``. None is implemented or tested yet, so asking
+  for one fails at startup instead of silently dropping messages.
+"""
+
+import uuid
+from collections.abc import Iterable, Sequence
+from typing import Protocol
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.operations import AlertSeverity, Notification, User, UserRole
+from app.telemetry.hub import Hub
+
+# Who hears about critical alerts and new incidents when nobody is assigned yet.
+RESPONDER_ROLES = (UserRole.OPERATOR, UserRole.ENGINEER, UserRole.MANAGER)
+
+
+class Channel(Protocol):
+    name: str
+
+    async def deliver(self, notifications: Sequence[Notification]) -> None: ...
+
+
+class InAppChannel:
+    """Rows are already stored; tell connected browsers which inboxes changed."""
+
+    name = "in_app"
+
+    def __init__(self, hub: Hub) -> None:
+        self.hub = hub
+
+    async def deliver(self, notifications: Sequence[Notification]) -> None:
+        recipients = sorted({str(n.recipient_id) for n in notifications})
+        if recipients:
+            self.hub.publish({"type": "notifications", "recipients": recipients})
+
+
+CHANNELS = {"in_app": InAppChannel}
+
+
+def build_channels(names: Iterable[str], hub: Hub) -> list[Channel]:
+    channels: list[Channel] = []
+    for name in names:
+        if name not in CHANNELS:
+            raise ValueError(
+                f"Unknown notification channel {name!r}; available: {', '.join(CHANNELS)}"
+            )
+        channels.append(CHANNELS[name](hub))
+    return channels
+
+
+class NotificationService:
+    def __init__(self, channels: list[Channel]) -> None:
+        self.channels = channels
+
+    @staticmethod
+    async def responders(session: AsyncSession) -> list[uuid.UUID]:
+        rows = await session.scalars(
+            select(User.id).where(User.active.is_(True), User.role.in_(RESPONDER_ROLES))
+        )
+        return list(rows)
+
+    @staticmethod
+    async def technicians(session: AsyncSession) -> list[uuid.UUID]:
+        rows = await session.scalars(
+            select(User.id).where(User.active.is_(True), User.role == UserRole.TECHNICIAN)
+        )
+        return list(rows)
+
+    def notify(
+        self,
+        session: AsyncSession,
+        recipients: Iterable[uuid.UUID | None],
+        *,
+        kind: str,
+        severity: AlertSeverity,
+        title: str,
+        body: str = "",
+        link: str | None = None,
+        entity_type: str | None = None,
+        entity_id: uuid.UUID | None = None,
+        exclude: uuid.UUID | None = None,
+    ) -> list[Notification]:
+        """Add one notification per distinct recipient (not the actor who caused it)."""
+        out: list[Notification] = []
+        for rid in dict.fromkeys(r for r in recipients if r is not None and r != exclude):
+            n = Notification(
+                id=uuid.uuid4(),
+                recipient_id=rid,
+                kind=kind,
+                severity=severity,
+                title=title[:200],
+                body=body,
+                link=link,
+                entity_type=entity_type,
+                entity_id=entity_id,
+            )
+            session.add(n)
+            out.append(n)
+        return out
+
+    async def deliver(self, notifications: Sequence[Notification]) -> None:
+        """Call after the transaction that stored them has committed."""
+        if not notifications:
+            return
+        for channel in self.channels:
+            await channel.deliver(notifications)

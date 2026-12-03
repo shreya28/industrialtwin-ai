@@ -82,9 +82,12 @@ curl -fsS "$API/api/v1/models/current" | json "d['available']" | grep -qx False 
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/predictions/run")
 [[ "$code" == "503" ]] || fail "POST /predictions/run without a model returned $code, expected 503"
 
-step "Historian: replay simulated run-to-failure lives through MQTT (3 per machine)"
+# 4 lives per machine is the minimum the trainer's split needs (test, validation, train).
+# With 3, training only succeeded when ingestion happened to drop readings and the gaps
+# split lives into more pieces.
+step "Historian: replay simulated run-to-failure lives through MQTT (4 per machine)"
 docker compose --profile ml run --rm historian \
-  python -m industrialtwin_sim.historian --lives 3 --max-life-hours 30 --seed 42 \
+  python -m industrialtwin_sim.historian --lives 4 --max-life-hours 30 --seed 42 \
   || fail "historian failed"
 sleep 10 # let the API flush its ingest queue
 
@@ -137,11 +140,49 @@ curl -fsS -X POST "$API/api/v1/simulations/machines/$PMP/rl/episode?seed=1" \
   | json "sorted(d['report']['runs'])==['demand_following','nominal','rl']" \
   | grep -qx True || fail "RL episode failed"
 
-step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab)"
+step "Operations: alert engine, incident lifecycle, work order, notifications (milestone 7)"
+curl -fsS -X POST "$API/api/v1/alerts/evaluate" | json "sorted(d)" || fail "alert evaluation failed"
+curl -fsS "$API/api/v1/operations/summary" \
+  | json "(d['active_alerts_total'], d['engine_last_run_at'] is not None)" || fail "summary failed"
+STAMP=$(date +%s)
+post() {  # POST JSON, acting as $ACTOR when set
+  local actor=()
+  if [[ -n "${ACTOR:-}" ]]; then actor=(-H "X-Acting-User: $ACTOR"); fi
+  curl -fsS -X POST "$API/api/v1/$1" -H 'content-type: application/json' ${actor[@]+"${actor[@]}"} -d "$2"
+}
+ACTOR=""
+ENG=$(post users "{\"name\": \"E2E Engineer\", \"email\": \"e2e.eng.$STAMP@example.com\", \"role\": \"engineer\"}" | json "d['id']") \
+  || fail "user create failed"
+TECH=$(post users "{\"name\": \"E2E Tech\", \"email\": \"e2e.tech.$STAMP@example.com\", \"role\": \"technician\"}" | json "d['id']") \
+  || fail "user create failed"
+ACTOR=$ENG
+INC=$(post incidents "{\"asset_id\": \"$MID\", \"title\": \"E2E incident\", \"severity\": \"warning\", \"assignee_id\": \"$TECH\"}" \
+  | json "d['id']") || fail "incident create failed"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/incidents/$INC/status" \
+  -H 'content-type: application/json' -d '{"status": "closed"}')
+[[ "$code" == "409" ]] || fail "closing an open incident returned $code, expected 409"
+post "incidents/$INC/status" '{"status": "investigating"}' >/dev/null || fail "investigate failed"
+post "incidents/$INC/status" '{"status": "resolved", "resolution": "e2e"}' >/dev/null || fail "resolve failed"
+post "incidents/$INC/status" '{"status": "closed"}' | json "[e['kind'] for e in d['events']]" \
+  || fail "close failed"
+WO=$(post work-orders "{\"asset_id\": \"$MID\", \"title\": \"E2E work order\", \"issue\": \"e2e\", \"recommended_action\": \"e2e\", \"assignee_id\": \"$TECH\"}" \
+  | json "d['id']") || fail "work order create failed"
+post "work-orders/$WO/status" '{"status": "in_progress"}' >/dev/null || fail "start failed"
+post "work-orders/$WO/status" '{"status": "completed", "completion_notes": "e2e"}' \
+  | json "d['status']" | grep -qx completed || fail "work order not completed"
+curl -fsS "$API/api/v1/notifications/unread-count" -H "X-Acting-User: $TECH" \
+  | json "d['unread'] >= 2 and d['channels'] == ['in_app']" | grep -qx True \
+  || fail "technician was not notified in-app"
+curl -fsS "$API/api/v1/operations/machines/$MID/timeline" | json "d['total'] >= 4" | grep -qx True \
+  || fail "machine timeline missing entries"
+
+step "Web dashboard serves (monitoring, AI insights, anomalies, simulation lab, operations, maintenance)"
 curl -fsS -o /dev/null "$WEB/monitoring" || fail "web /monitoring not reachable"
 curl -fsS -o /dev/null "$WEB/insights" || fail "web /insights not reachable"
 curl -fsS -o /dev/null "$WEB/anomalies" || fail "web /anomalies not reachable"
 curl -fsS -o /dev/null "$WEB/simulation" || fail "web /simulation not reachable"
+curl -fsS -o /dev/null "$WEB/operations" || fail "web /operations not reachable"
+curl -fsS -o /dev/null "$WEB/maintenance" || fail "web /maintenance not reachable"
 
 printf '\nE2E SMOKE TEST PASSED\n'
 if [[ "${KEEP_STACK:-1}" == "0" ]]; then docker compose down -v; fi

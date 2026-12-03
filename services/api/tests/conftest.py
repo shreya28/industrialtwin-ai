@@ -25,6 +25,7 @@ os.environ.setdefault("DEPENDENCY_TIMEOUT_SECONDS", "0.5")
 # Tests drive the telemetry pipeline directly; MQTT tests start their own broker.
 os.environ["MQTT_ENABLED"] = "false"
 os.environ["PREDICTIONS_ENABLED"] = "false"  # tests run predictions explicitly
+os.environ["ALERTS_ENABLED"] = "false"  # tests run the alert engine explicitly
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -38,7 +39,9 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
-    "simulation_runs, machine_anomalies, drift_events, machine_predictions, machine_states, "
+    "audit_log, notifications, work_order_events, work_orders, incident_events, alerts, "
+    "incidents, users, simulation_runs, machine_anomalies, drift_events, machine_predictions, "
+    "machine_states, "
     "machine_readings, sensor_readings, sensors, assets, sites"
 )
 
@@ -79,7 +82,7 @@ async def db_client(migrated_db: None) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
     async with get_engine().begin() as conn:
-        await conn.execute(text(f"TRUNCATE {TABLES} CASCADE"))
+        await conn.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
     # Engines are bound to the test's event loop; drop it so the next test gets a fresh one.
     await dispose_engine()
 
