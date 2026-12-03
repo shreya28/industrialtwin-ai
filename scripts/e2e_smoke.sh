@@ -236,7 +236,7 @@ curl -fsS "$API/api/v1/analytics/energy?site_id=$SITE" \
   | grep -qx True || fail "energy analytics returned no energy"
 curl -fsS "$API/api/v1/analytics/operations?site_id=$SITE" \
   | json "d['totals']['availability_pct'] is not None" | grep -qx True || fail "operations analytics failed"
-curl -fsS "$API/api/v1/analytics/report.csv?site_id=$SITE" | head -1 \
+curl -fsS "$API/api/v1/analytics/report.csv?site_id=$SITE" | sed -n 1p \
   | grep -q '^section,level,period_start' || fail "report CSV header wrong"
 TOKEN=$VIEWER_TOKEN
 curl -fsS -o /dev/null "$API/api/v1/analytics/recommendations" || fail "viewer cannot read recommendations"
