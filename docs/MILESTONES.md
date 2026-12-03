@@ -378,3 +378,387 @@ clearly on one machine, trades energy for served demand on two, and loses on one
 - The twin generated the training data, so nothing here is evidence about a real machine.
 - The health-stress index ranks operating points; it is not a calibrated life model.
 - One RL training seed per machine; demand assumed observed and controls exact.
+
+## Milestone 7 — Intelligent alerting, incidents and predictive maintenance workflows ✅ (in-app notifications only)
+
+Builds on the existing machine states, predictions and anomaly episodes; nothing from earlier
+milestones was replaced. There is still no authentication: the person a browser "acts as" is
+sent in an `X-Acting-User` header that is asserted, not verified (milestone 8 replaces it).
+
+### Alerts
+- [x] Rules for sensor limits (via machine state), offline machines, failure risk sustained
+  over two predictions, wear / remaining life, and open anomaly episodes; severities
+  info / warning / high / critical; each alert has machine, timestamps, description and
+  recommended action. Unit-tested per rule.
+- [x] No duplicates for an ongoing issue: the engine updates the open alert for a condition,
+  and a partial unique index rejects a second open alert for it (tested directly against
+  PostgreSQL).
+- [x] Status follows the condition: escalation re-activates an acknowledged alert and keeps
+  `peak_severity`; a cleared condition resolves the alert after a 60 s hold; a return within
+  the hold is the same alert (occurrences + 1); after resolution a new alert is raised.
+- [x] Each alert links to its origin (machine-page section for the state, prediction or
+  anomaly episode; the episode id is kept) and says whether it was raised from simulated
+  telemetry.
+
+### Incidents
+- [x] Created from an alert (or several on one machine) or by hand; open → acknowledged →
+  investigating → resolved (resolution required) → closed; reopen from resolved; invalid
+  transitions return 409 with the allowed targets.
+- [x] Assignment (active users only), notes, linked alerts and work orders, full timeline;
+  time to acknowledge, time to resolve and open duration.
+
+### Predictive maintenance
+- [x] Recommendations from wear/RUL, sustained high failure risk and known-fault anomaly
+  episodes, with priority and due date; one open work order per recommendation (409 on a
+  second).
+- [x] Work orders: create (from a recommendation, an incident or by hand), assign, schedule
+  (date required), start, complete (notes required), cancel; history per work order and per
+  machine; due-date reminders to the assignee (or all technicians) once per due date.
+
+### Notifications and audit
+- [x] In-app notifications for critical alerts, high/critical incidents, assignments, status
+  changes and maintenance due/overdue; unread counts, mark one / all read; 403 for someone
+  else's notification.
+- [x] Channel interface for email/push; only `in_app` exists and an unknown configured
+  channel fails at startup. **Email and push are not implemented.**
+- [x] Audit log for alert, incident, work-order and user changes (system actions have no
+  actor).
+
+### API, storage and web
+- [x] Migration 0007 (users, alerts, incidents, incident_events, work_orders,
+  work_order_events, notifications, audit_log); verified upgrade → downgrade 0006 → upgrade,
+  and `alembic check` reports no drift. Machines with operational history can't be deleted.
+- [x] Endpoints with validation, pagination, filtering, search and sorting — see
+  [services/api/README.md](../services/api/README.md#operations-api-milestone-7).
+- [x] Web: `/operations` (summary, Alerts, Incidents, Machines, Team, Audit log),
+  `/incidents/[id]`, `/maintenance`, `/maintenance/[id]`, notification bell and "Acting as"
+  selector in the header, alerts/incidents/maintenance section on machine pages.
+
+### Tests
+- API: 30 unit tests (rules, reconcile, lifecycles, recommendations, channels) and 10
+  database tests (alert generation, dedup, escalation, auto-resolve, the unique index, incident
+  lifecycle, invalid transitions, assignment, work orders, reminders, notifications, users,
+  summary, machine history, filters, pagination, 404/409/422 cases). Full API suite: 132
+  passed, 1 skipped (TimescaleDB hypertable test; Postgres.app has no TimescaleDB).
+- ML suite unchanged: 113 passed. Web: 57 Vitest tests passed (10 new), `tsc` and ESLint clean.
+- `scripts/e2e_smoke.sh` gained an operations step (engine run, incident lifecycle including a
+  rejected transition, work order to completion, in-app notification, machine timeline).
+
+### Live verification (Docker stack, simulated telemetry)
+- The engine raised alerts on its own from the running simulator: end-of-life (wear / RUL)
+  critical on CMP-302 and FAN-401, failure risk high on CMP-302. All were marked simulated.
+- In the browser, at phone width (293 px pane): added an engineer and a technician, acknowledged
+  an alert, opened INC-1 from it with an assignee, moved it to Investigating, created WO-1 from
+  the incident, then scheduled, started and completed WO-1 with notes. The incident was then
+  resolved and closed through the API: resolving without a resolution was rejected (409).
+- The assignee received 8 in-app notifications (assignments and every status change), and the
+  header bell showed "8 unread" when acting as them. The audit log recorded each change, and the
+  machine page's operations section showed the merged timeline. No console errors.
+- Found and fixed: timelines showed raw statuses ("in_progress"); they now read "In progress".
+- Found and fixed: the Docker database stayed on migration 0006 because the `api-init` image
+  was not rebuilt; the README now says to build it too.
+
+### Known limitations
+- No authentication or authorisation: anyone who can reach the API can act as anyone.
+- Notifications are in-app only.
+- Alert thresholds for wear, RUL and failure risk rest on models trained on simulated data.
+- The engine runs inside the API process; with several API replicas each would evaluate
+  (the unique index keeps that safe, but it is wasted work).
+
+## Milestone 8 — Multi-site fleet management and role-based access control ✅
+
+Builds on milestone 7. Sign-in sessions replace the asserted `X-Acting-User` header (removed).
+Everything else is kept: the existing site, machines, telemetry, alerts, incidents, work orders
+and audit history move into one organization through migration `0008`. Full rules:
+[ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md).
+
+### Organizations and sites
+- [x] `organizations` own sites; machines, sensors, alerts, incidents, work orders,
+  notifications and audit records belong to a site through their machine.
+- [x] Site create, edit, view, archive and restore, plus delete for a site with no machines.
+  Archived sites are read-only (409 on changes) and leave the live stream, but their history
+  stays visible.
+- [x] Site selector in the header. Every site-scoped list and dashboard follows it, and the
+  choice is remembered per browser.
+- [x] **Fleet overview** (`/fleet`, `GET /fleet/overview`), all from recorded data:
+  - totals, machines by state, active and critical alerts, open incidents, pending and
+    overdue work orders;
+  - per site: mean and lowest health, highest failure risk and the riskiest machine;
+  - energy (kWh, integrated from the 1-minute power history), utilisation, telemetry
+    coverage, and alerts, incidents and completed work orders within the range;
+  - a risk ranking;
+  - filters for site, machine type, health state, date range (24 h default, at most 31 days)
+    and archived sites.
+- [x] **Not invented:** OEE and energy cost are listed as *unavailable*, with the reason
+  (no production counts or quality data; no tariff). Every site says whether its data is
+  simulated.
+
+### People and access
+- [x] Five roles: Organization admin, Site manager, Maintenance engineer, Operator and
+  Viewer. Each user also has site memberships.
+- [x] Invitations by one-time link (72 h, single use; reissue invalidates the old link),
+  activation on acceptance, deactivation that ends sessions at once, and reactivation. People
+  are never deleted.
+- [x] Sessions:
+  - 256-bit opaque tokens, stored as SHA-256 hashes;
+  - an httpOnly SameSite=Lax cookie for the browser, or `Authorization: Bearer` for scripts;
+  - 12 h lifetime, revoked on sign-out, password change and deactivation.
+- [x] Passwords: scrypt hashes, at least 12 characters. Sign-in is throttled per email (429),
+  and cookie-authenticated changes are checked against `Origin`.
+- [x] Every route checks the session (401), the permission (403) and the site.
+  - Records on other sites or in other organizations answer 404, and lists are filtered before
+    paging.
+  - Simulator control, the model registry and forced alert or prediction runs need
+    `platform.control` (admins of the platform organization only).
+- [x] WebSocket:
+  - authenticated by cookie (same `Origin` only) or Bearer;
+  - every event is filtered to the caller's sites (notification signals go only to their
+    recipients);
+  - the session is re-checked every 15 s, and the socket closes with 1008 when it ends.
+- [x] Notifications go only to active people on the alert's site.
+- [x] `python -m app.scripts.create_admin` creates the first organization admin (password
+  from `ITW_ADMIN_PASSWORD` or a prompt, never on the command line).
+
+### Audit
+- [x] Recorded:
+  - sign-ins and failed sign-ins;
+  - invitations (sent, reissued, revoked, accepted);
+  - role, site, name and active changes;
+  - organization and site changes;
+  - machine and sensor configuration;
+  - alert, incident and work-order changes.
+- [x] Each record has the actor, action, resource, site, organization, time and changed fields.
+- [x] **Append-only:** a trigger rejects `UPDATE` and `DELETE` on `audit_log` (tested).
+- [x] Settings → Audit log: search, action group, site and date filters, server-side paging.
+
+### Web
+- [x] Sign-in page, invitation acceptance page and a session check on every other page. A 401
+  or a WebSocket close with 1008 returns to sign-in with `next` (in-app paths only).
+- [x] Settings, with tabs for:
+  - Organization & sites;
+  - Team (invite, copy link, edit role and sites, reissue, deactivate, reactivate);
+  - Roles & permissions (the server's table);
+  - Audit log;
+  - My account (password change).
+- [x] The user menu shows the user's role, organization, sites and permission count.
+- [x] Actions a role can't take are hidden or replaced by a short note. Whole pages show an
+  access-denied panel naming the missing permission, the user's role and where to see the
+  role table.
+- [x] The Operations page lost its Team and Audit tabs, which moved to Settings; old links
+  redirect.
+
+### Migration `0008`
+- Adds `organizations`, `site_memberships`, `auth_sessions` and `invitations`, and gives
+  sites, users and the audit log an organization.
+- Existing data:
+  - The current site and users move into one organization, `default`.
+  - Milestone 7 roles map to new ones: manager → site manager; engineer and technician →
+    maintenance engineer; operator → operator. Those users keep access to every existing site.
+  - Existing users have no password. An admin reissues their invitation from Settings → Team
+    before they can sign in.
+  - Audit rows get their organization, plus their site where the entity is on a machine.
+- Upgrade → downgrade → upgrade is exercised by the test suite. It was also applied to the
+  local Docker database with data in it (backed up first): 12 alerts, 1 incident, 1 work
+  order and 33 audit rows were all kept and attributed.
+
+### Tests
+- API: **168 passed, 1 skipped** (the TimescaleDB-only hypertable test), up from 132.
+  - `test_access.py` (30): 401 on every protected route, login, cookie flags, CSRF, Bearer
+    tokens, throttling, password change, the invitation lifecycle, site manager limits,
+    deactivation ending sessions, the full role matrix, site and organization isolation
+    (404s, filtered lists and totals), platform controls, archived sites, the append-only
+    audit log and its filters, and fleet overview figures.
+  - `test_live_ws.py` (8): unauthenticated and invalid tokens, foreign origin, per-site
+    filtering, nothing for another organization, a revoked session disconnecting, and
+    filter unit tests.
+  - Milestone 7 tests were updated to sign in, and now check that a viewer is refused and
+    that another person's notification is a 404.
+  - Ruff, ruff format and mypy `--strict` are clean.
+- Web: **65 Vitest tests passed** (8 new: permission checks, grantable roles, safe `next`
+  redirects, site scoping of requests). `tsc`, ESLint and `next build` are clean.
+- ML: 113 passed (unchanged). Common: 20 passed. Simulator: 75 passed.
+- `scripts/e2e_smoke.sh` now:
+  - checks that the API refuses anonymous requests;
+  - creates a run-specific admin, signs in and invites a site manager, a maintenance
+    engineer and a viewer through real invitation links;
+  - checks that the viewer is refused (403);
+  - runs the milestone 7 workflow as those people;
+  - checks the fleet overview and that the invitation is in the audit log.
+  - Locally it passed against the running stack with the model-training steps left out,
+    because they need a fresh stack. CI runs it in full.
+
+### Live verification (Docker stack, simulated telemetry)
+- After the rebuild, migration 0008 applied over the existing data. `create_admin` created the
+  first admin.
+- Through the API:
+  - anonymous `/auth/me` returned 401;
+  - sign-in set an `HttpOnly; SameSite=lax` cookie;
+  - the fleet overview showed 10 machines, mean health 91.2 %, 1003.8 kWh over 24 h at
+    68.9 % utilisation, and OEE and energy cost as unavailable;
+  - an invitation was created, and `user.invited` appeared in the audit log.
+- In the browser:
+  - the invitation link opened "Join Default organization" as Viewer, and accepting it
+    signed the viewer in;
+  - `/fleet` rendered real figures;
+  - `/simulator` showed the access-denied panel;
+  - Settings → Team was read-only;
+  - live monitoring streamed all 10 machines over the authenticated WebSocket.
+- Found and fixed:
+  - `next build` failed: the session check reads the URL, so the root layout now wraps it
+    in `<Suspense>`.
+  - The smoke test had a maintenance engineer assign an incident to someone else. The API
+    rightly refused (403), so a site manager does it now.
+  - Accepting an invitation could not return a token for scripts; it now takes
+    `issue_token`, like sign-in.
+
+### Known limitations
+- No email delivery: invitation links are shown once to the inviter, who passes them on.
+- No forgotten-password flow: people change their password while signed in (Settings → My
+  account), and an invitation can't be reissued to someone who has already signed up. No SSO
+  or MFA.
+- The sign-in throttle and the live-event hub are in-process. With several API replicas, each
+  keeps its own counts, so a shared store (Redis) is needed before scaling out.
+- There is one simulator and one model registry per deployment, which is why only the
+  platform organization controls them. Additional organizations can be created only with
+  `create_admin --org`.
+- OEE and energy cost are not computed (no production, quality or tariff data). The
+  dashboard's ingest counters are deployment-wide, not per site.
+- Mosquitto still accepts anonymous clients. Broker ACLs and TLS remain for the hardware
+  milestone.
+
+## Milestone 9 — Analytics, energy intelligence and operational optimisation ✅
+
+Turns stored telemetry, predictions, alerts, incidents and work orders into energy and
+operational analytics, explained insights, recommendations and a baseline-vs-optimised
+comparison. Every figure is defined in [ANALYTICS.md](ANALYTICS.md). Telemetry in this
+repository is simulated, and every figure, insight and recommendation says so.
+
+### Data pipeline
+- **Rollups.** `machine_rollups` holds 15-minute buckets built from per-minute averages.
+  Duplicates count once, mixed sampling rates weigh each minute once, and gaps are not filled.
+- **Refresh.** `RollupJob` refreshes the rollups incrementally every `ANALYTICS_INTERVAL_S`
+  (default 60 s). It uses a watermark on `received_at` with a BRIN index, so late or replayed
+  readings recompute their original buckets. The upsert is idempotent.
+- **One code path for every view.** All analytics read only the rollups, through one scope
+  resolver and one aggregation:
+  - site access, range limits (≤ 366 days; hourly ≤ 31) and site time zones apply equally to
+    the dashboard, CSV, report and optimisation;
+  - additive sums mean no averages of averages.
+
+### Energy and operations
+- **Energy:**
+  - kWh per period, site and machine, with share of total;
+  - average and peak (1-minute) power and coverage — gaps lower energy and coverage says by
+    how much;
+  - kWh per running hour, load profile by hour of day, peak hours and `data_source`.
+- **Operations:**
+  - observed, uptime, downtime, running and idle hours; availability, utilisation and load;
+  - time outside limits, health and the model degradation trend (slope and R²);
+  - failures (high or critical incidents), and MTBF and MTTR only with ≥ 2 failures and
+    ≥ 24 running hours (≥ 2 resolved for MTTR), otherwise `null` with the reason;
+  - work orders created, completed, open and overdue, and mean repair time;
+  - a paged machine table.
+
+### Insights and recommendations
+- **Insights** compare the range with the preceding 14 days (7–90 configurable):
+  - load-normalised energy above the baseline, using a regression of power on load;
+  - availability drop, more time outside limits, worsening model degradation and recurring
+    anomalies.
+  - Each insight has an explanation, evidence and confidence. Machines without enough data are
+    listed as skipped. An open alert that already covers the condition is linked, not
+    duplicated.
+- **Recommendations** (`analytics_recommendations`, `AR-n`):
+  - Prioritised by severity × impact × confidence, with their evidence; impact is measured
+    evidence, never a projected saving.
+  - Statuses are new / accepted / rejected / completed, with transitions enforced (409 on an
+    invalid one) and audited.
+  - Accepting can open an M7 work order. Completing that work order completes the
+    recommendation.
+  - Idempotent (one open per machine and condition). Rejections cool down for 7 days.
+  - Health and anomaly conditions that M7 alerts or predictive-maintenance work orders already
+    handle are skipped.
+  - New permission `recommendations.manage` (site manager, maintenance engineer, org admin).
+
+### Optimisation
+- **Comparison.** `POST /analytics/optimization` runs the milestone-6 optimiser (reused, not
+  copied) for up to 12 machines: current vs optimised power, health stress, energy per output
+  and downtime risk.
+- **What the user sees:** user weights, constraints, assumptions, and per-machine `ok` /
+  `infeasible` / `error`.
+- **Simulated vs measured.** Optimised figures are labelled simulated. Measured average power
+  from the rollups is shown beside them as context. Nothing is sent to any machine.
+
+### Web
+- **`/analytics`:**
+  - Filters: date range presets or custom, site, machine type, machine and period. They are
+    kept in the URL.
+  - Drill-down breadcrumb: organization → site → machine.
+  - Four tabs:
+    - **Energy:** KPI tiles, stacked bars by site, load profile, peak hours, site and machine
+      tables.
+    - **Operations:** availability and utilisation, downtime, degradation trend, machine table.
+    - **Insights & recommendations:** accept, reject or complete actions, gated by permission.
+    - **Optimisation:** weight sliders and the baseline vs optimised table.
+- **Exports:** CSV for energy, operations, recommendations and the full report.
+- **`/analytics/report`:** a light printable report with the same figures (Print → PDF).
+- **Charts:** recharts with a dark categorical palette checked by the colour validator, and a
+  legend only when there are two or more series.
+
+### Migration `0009`
+- Adds `machine_rollups`, `analytics_jobs` and `analytics_recommendations`, and a BRIN index on
+  `machine_readings.received_at`. It only adds objects; nothing existing is changed.
+- **Live run:** applied to the local Docker database after a backup
+  (`local-backups/pre-m9-20261202-224132.dump`, verified with `pg_restore -l`). The first
+  rollup run backfilled 8,557 buckets for 10 machines (2026-11-17 to 2026-12-02).
+
+### Tests
+- **API: 188 passed, 1 skipped**, up from 168.
+- **`test_analytics.py` (17 tests):**
+  - aggregation accuracy with mixed sampling rates, duplicates and gaps;
+  - an idempotent refresh that takes late replays;
+  - site time zones, range limits, MTBF/MTTR thresholds and pagination;
+  - site and organization isolation, including the machine picker;
+  - CSV equal to the JSON, and formula neutralisation;
+  - a load-normalised energy insight;
+  - the recommendation lifecycle with work order and audit, and the rejection cooldown;
+  - a health insight linking the existing alert;
+  - status freshness and priority values;
+  - optimisation on the real fleet (no simulator commands) and its limits.
+- `test_access.py` adds the analytics routes to the 401 checks. Ruff, ruff format and mypy
+  `--strict` are clean.
+- **Web: 75 Vitest tests passed** (10 new for the analytics helpers). `tsc`, ESLint and
+  `next build` are clean.
+- **Other packages:** ML 113 passed; Common 20 passed; Simulator 75 passed — all unchanged.
+- **`scripts/e2e_smoke.sh`** now:
+  - waits for the first rollup;
+  - checks energy, operations and the report CSV header;
+  - checks that a viewer is refused generating recommendations (403) while a site manager
+    succeeds;
+  - fetches `/analytics` and `/analytics/report`.
+  - That section passed against the running stack. The full script needs a fresh stack and
+    runs in CI.
+
+### Live verification (Docker stack, simulated telemetry)
+- **Stack.** After the rebuild, `api-init` applied 0009. The rollup job ran every minute, and
+  the recommendation job created its first recommendation (recurring anomalies on GBX-501).
+- **Browser, signed in as a viewer:**
+  - **Energy:** 24,123.3 kWh over 7 days, 26.4 kW average, 105.8 kW peak and 54 % coverage.
+    Coverage matches the days the stack was actually running.
+  - **Operations:** 54.4 % availability, with 765.5 h of downtime from those offline days.
+    MTBF and MTTR show "needs at least 2 failures" because only 1 incident was in range.
+  - **Insights:** the availability drops, explained as missing telemetry.
+  - **Optimisation:** the run button was disabled for the viewer role.
+  - **Report:** the printable report showed the same totals.
+
+### Known limitations
+- Downtime cannot tell planned stops, network outages and failures apart without a production
+  schedule. Availability recommendations ask people to confirm before opening an incident.
+- Energy is reported power integrated per minute, not a utility meter. No tariff means no cost
+  figures, and gaps understate energy (coverage shows by how much).
+- Baselines need at least a day of history per machine; new machines are skipped, with a
+  reason.
+- Optimisation is simulation only and is only as good as the milestone-6 twin. Each run is
+  limited to 12 machines.
+- Browser checks of the accept/reject flow and of an optimisation run were not repeated here,
+  because creating a test account was blocked in this environment. Both flows are covered by
+  the API tests.

@@ -1,6 +1,7 @@
 """Read-side queries for machines and their latest telemetry."""
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from sqlalchemy import select, true
@@ -39,6 +40,7 @@ async def machine_rows(
     factory_id: str | None = None,
     machine_type: AssetType | None = None,
     with_sensors: bool = False,
+    site_ids: Collection[uuid.UUID] | None = None,
 ) -> list[MachineRow]:
     # LATERAL: for each asset, the newest reading via the (asset_id, time) primary key.
     latest_q = (
@@ -62,6 +64,8 @@ async def machine_rows(
         stmt = stmt.where(Asset.id == asset_id)
     if factory_id is not None:
         stmt = stmt.where(Site.code == factory_id)
+    if site_ids is not None:
+        stmt = stmt.where(Asset.site_id.in_(site_ids))
     if machine_type is not None:
         stmt = stmt.where(Asset.asset_type == machine_type)
     result = await session.execute(stmt)

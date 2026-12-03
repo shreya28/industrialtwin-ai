@@ -46,7 +46,8 @@ REGRESSION_TASKS = ("forecast_temperature", "forecast_vibration", "degradation",
 def _data_end(bundle: dict[str, Any]) -> pd.Timestamp:
     """End of the data a bundle was trained on, as a UTC timestamp."""
     end = pd.Timestamp(bundle["dataset"]["time_range"][1])
-    return end.tz_localize("UTC") if end.tzinfo is None else end.tz_convert("UTC")
+    utc: pd.Timestamp = end.tz_localize("UTC") if end.tzinfo is None else end.tz_convert("UTC")
+    return utc
 
 
 def _gate(name: str, passed: bool, detail: str) -> dict[str, Any]:

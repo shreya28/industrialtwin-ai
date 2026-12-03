@@ -1,5 +1,11 @@
 """ORM models. Every model module is imported here so ``Base.metadata`` registers it for Alembic."""
 
+from app.models.analytics import (
+    AnalyticsJob,
+    MachineRollup,
+    Recommendation,
+    RecommendationStatus,
+)
 from app.models.asset import Asset
 from app.models.enums import (
     METRIC_SENSOR_TYPES,
@@ -9,6 +15,24 @@ from app.models.enums import (
     SensorType,
 )
 from app.models.intelligence import DriftEvent, MachineAnomaly
+from app.models.operations import (
+    Alert,
+    AlertRule,
+    AlertSeverity,
+    AlertStatus,
+    AuditLog,
+    Incident,
+    IncidentEvent,
+    IncidentStatus,
+    Notification,
+    User,
+    UserRole,
+    WorkOrder,
+    WorkOrderEvent,
+    WorkOrderPriority,
+    WorkOrderStatus,
+)
+from app.models.org import AuthSession, Invitation, Organization, SiteMembership
 from app.models.prediction import MachinePrediction
 from app.models.reading import SensorReading
 from app.models.sensor import Sensor
@@ -18,18 +42,41 @@ from app.models.telemetry import MachineReading, MachineStateRecord
 
 __all__ = [
     "METRIC_SENSOR_TYPES",
+    "Alert",
+    "AlertRule",
+    "AlertSeverity",
+    "AlertStatus",
+    "AnalyticsJob",
     "Asset",
     "AssetStatus",
     "AssetType",
+    "AuditLog",
+    "AuthSession",
     "DriftEvent",
+    "Incident",
+    "IncidentEvent",
+    "IncidentStatus",
+    "Invitation",
     "MachineAnomaly",
     "MachinePrediction",
     "MachineReading",
+    "MachineRollup",
     "MachineState",
     "MachineStateRecord",
+    "Notification",
+    "Organization",
+    "Recommendation",
+    "RecommendationStatus",
     "Sensor",
     "SensorReading",
     "SensorType",
     "SimulationRun",
     "Site",
+    "SiteMembership",
+    "User",
+    "UserRole",
+    "WorkOrder",
+    "WorkOrderEvent",
+    "WorkOrderPriority",
+    "WorkOrderStatus",
 ]

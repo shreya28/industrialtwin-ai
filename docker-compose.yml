@@ -71,6 +71,14 @@ services:
       REDIS_URL: redis://redis:6379/0
       MQTT_HOST: mqtt
       MQTT_PORT: 1883
+      ALERT_INTERVAL_S: ${ALERT_INTERVAL_S:-15}
+      ALERT_CLEAR_HOLD_S: ${ALERT_CLEAR_HOLD_S:-60}
+      MAINTENANCE_NOTICE_H: ${MAINTENANCE_NOTICE_H:-24}
+      ANALYTICS_INTERVAL_S: ${ANALYTICS_INTERVAL_S:-60}
+      RECOMMENDATION_INTERVAL_S: ${RECOMMENDATION_INTERVAL_S:-900}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      INVITATION_TTL_HOURS: ${INVITATION_TTL_HOURS:-72}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
     volumes:
       - ./services/simulator/fleet.json:/fleet/fleet.json:ro
     command: >-

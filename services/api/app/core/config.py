@@ -62,8 +62,52 @@ class Settings(BaseSettings):
     # lab endpoints return 503. RL policies are read from <MODEL_DIR>/rl/<machine>/.
     fleet_file: str | None = None
 
+    # --- Alerts, incidents and maintenance (milestone 7) ---
+    alerts_enabled: bool = True
+    # How often the alert engine re-evaluates every machine's conditions.
+    alert_interval_s: float = Field(default=15.0, ge=1, le=3_600)
+    # A condition must stay absent this long before its alert resolves itself, so a value
+    # hovering at a limit updates one alert instead of opening a new one each time.
+    alert_clear_hold_s: float = Field(default=60.0, ge=0, le=24 * 3_600)
+    # Remind assignees of work orders due within this many hours.
+    maintenance_notice_h: float = Field(default=24.0, ge=0, le=24 * 30)
+    # Comma-separated delivery channels. Only "in_app" exists; email/push are not built.
+    notification_channels: str = "in_app"
+
+    # --- Analytics (milestone 9) ---
+    # Background jobs: 15-minute rollups of new readings, and recommendation generation.
+    analytics_enabled: bool = True
+    analytics_interval_s: float = Field(default=60.0, ge=5, le=3_600)
+    recommendation_interval_s: float = Field(default=900.0, ge=60, le=24 * 3_600)
+
+    # --- Organizations and access control (milestone 8) ---
+    # Signed-in sessions last this long (then the user signs in again).
+    session_ttl_hours: float = Field(default=12.0, gt=0, le=24 * 30)
+    # Mark the session cookie Secure (HTTPS only). Defaults to on outside development/test.
+    session_cookie_secure: bool | None = None
+    # Invitation links expire after this many hours.
+    invitation_ttl_hours: float = Field(default=72.0, gt=0, le=24 * 30)
+    # Failed sign-ins per email (per API process) before a short lock-out.
+    login_max_failures: int = Field(default=5, ge=1, le=100)
+    login_lockout_s: float = Field(default=300.0, ge=0, le=24 * 3_600)
+    # The organization whose admins control deployment-wide things: the simulator, the model
+    # registry and forced evaluations. Fleet registration also puts sites here.
+    platform_org_slug: str = "default"
+    # Base URL of the web app, used to build invitation links.
+    web_base_url: str = "http://localhost:3000"
+
     # How long simulator control endpoints wait for the simulator to acknowledge.
     simulator_command_timeout_s: float = Field(default=3.0, gt=0, le=30)
+
+    @property
+    def notification_channel_list(self) -> list[str]:
+        return [c.strip() for c in self.notification_channels.split(",") if c.strip()]
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.environment not in ("development", "test")
 
     @property
     def cors_origin_list(self) -> list[str]:
