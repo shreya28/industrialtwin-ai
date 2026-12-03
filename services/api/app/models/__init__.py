@@ -53,6 +53,7 @@ from app.models.operations import (
 )
 from app.models.org import AuthSession, Invitation, Organization, SiteMembership
 from app.models.prediction import MachinePrediction
+from app.models.push import PushDevice
 from app.models.reading import SensorReading
 from app.models.sensor import Sensor
 from app.models.simulation import SimulationRun
@@ -96,6 +97,7 @@ __all__ = [
     "MachineStateRecord",
     "Notification",
     "Organization",
+    "PushDevice",
     "Recommendation",
     "RecommendationStatus",
     "Sensor",

@@ -747,7 +747,32 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
   - Further detail: [DEPLOYMENT.md](DEPLOYMENT.md), [OPERATIONS.md](OPERATIONS.md) and
     [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md).
 
-## 18. Security
+## 18. Mobile app (milestone 13)
+
+- **One backend.** `apps/mobile` (Expo SDK 58, Expo Router, TypeScript strict) uses the same
+  REST API, WebSocket, sessions, roles and site scoping as the web app. Its only server-side
+  additions are:
+  - the `push_devices` table (migration `0012`);
+  - `GET/POST /notifications/devices` and `POST /notifications/devices/unregister`;
+  - a `push` notification channel.
+- **Auth.** The login is `issue_token: true`, and the opaque session token is sent as a Bearer
+  header. It is stored in the Keychain or Keystore through `expo-secure-store`. A 401 or the
+  session expiry signs the user out and wipes the offline cache.
+- **Data.** `useResource` shows the cached copy first, then the network result. It caches read
+  responses per user for up to 7 days and labels stale data. Copies are dropped on 403/404.
+  Writes are never queued offline.
+- **Live.** The app connects to `/ws/live` with the Bearer header and reconnects with backoff.
+  It reconnects on foreground and network changes, and after 45 s of silence. A 1008 close
+  makes it re-check the session.
+- **Push.**
+  - `PushChannel` (`app/operations/push.py`) runs after commit, in a background task. It
+    posts to the Expo push service, which relays to APNs/FCM.
+  - Payloads carry generic lock-screen text and record ids only.
+  - Dead tokens are disabled, and nothing is retried.
+  - It is enabled with `NOTIFICATION_CHANNELS=in_app,push`.
+- Details, setup and limitations: [MOBILE.md](MOBILE.md).
+
+## 19. Security
 
 - No secrets in code or compose files; `.env` is git-ignored; containers run as non-root users.
 - CORS origins are an explicit allow-list.
@@ -764,7 +789,7 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
 - The sign-in throttle and the live hub are per process: scaling the API out needs a shared
   store.
 
-## 19. Roadmap
+## 20. Roadmap
 
 | Milestone | Scope |
 |---|---|
@@ -781,5 +806,6 @@ external app ─ X-API-Key ─▶ /api/v1/public (scopes, sites, rate limit) ─
 | 10 — AI Copilot | ✅ Grounded natural-language answers over 20 permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, NL charts, conversations, usage/cost tracking, eval dataset (no live model verified yet) |
 | 11 — Integrations | ✅ MQTT/OPC UA/simulated connectors on the shared ingest path, weather sources, scoped public API with hashed keys and rate limits, signed webhooks via an outbox, CSV import/export, integration health and metrics (simulated external systems only) |
 | 12 — Production readiness | ✅ Security review and fixes, structured logs, metrics, readiness, supervised workers, backups with a tested restore, hardened compose with HTTPS proxy, CI security scans, gated deploy workflow |
-| Next — External notifications | Email and mobile push channels, invitation emails |
-| 13 — Hardware | ESP32/gateway publisher on the same MQTT contract |
+| 13 — Mobile app | ✅ Expo app for Android/iOS on the same API: secure sign-in, dashboard, live machines, alerts/incidents/work orders with role-gated actions, Copilot, inbox, offline read cache, push via Expo (device registration, lock-screen-safe payloads); no device or end-to-end push test yet |
+| Next — External notifications | Email channel, invitation emails |
+| 14 — Hardware | ESP32/gateway publisher on the same MQTT contract |

@@ -52,7 +52,8 @@ from app.telemetry.runtime import TelemetryRuntime  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
-    "api_requests, api_keys, webhook_deliveries, webhook_endpoints, environment_readings, "
+    "push_devices, api_requests, api_keys, webhook_deliveries, webhook_endpoints, "
+    "environment_readings, "
     "integration_events, integrations, "
     "copilot_usage, copilot_messages, copilot_conversations, "
     "analytics_recommendations, machine_rollups, analytics_jobs, "

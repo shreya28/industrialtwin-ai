@@ -4,15 +4,15 @@ Architecture (extensible):
 
 * ``NotificationService.notify`` decides the recipients and writes one ``Notification``
   row per recipient (the in-app inbox is the system of record).
-* Each configured ``Channel`` then delivers the same notifications. Only ``in_app`` exists:
-  it publishes a live event so open browsers refresh their unread count.
-* Email or mobile push would be new ``Channel`` implementations registered in ``CHANNELS``
-  and enabled with ``NOTIFICATION_CHANNELS``. None is implemented or tested yet, so asking
-  for one fails at startup instead of silently dropping messages.
+* Each configured ``Channel`` then delivers the same notifications. ``in_app`` publishes a
+  live event so open browsers and apps refresh their unread count. ``push`` (milestone 13,
+  ``app/operations/push.py``) sends a privacy-safe mobile push through Expo.
+* Channels are enabled with ``NOTIFICATION_CHANNELS``. An unknown name fails at startup
+  instead of silently dropping messages. Email is not implemented.
 """
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
 
 from sqlalchemy import select
@@ -47,7 +47,13 @@ class InAppChannel:
             self.hub.publish({"type": "notifications", "recipients": recipients})
 
 
-CHANNELS = {"in_app": InAppChannel}
+def _push_channel(hub: Hub) -> Channel:
+    from app.operations.push import PushChannel  # imported lazily: needs httpx and the DB
+
+    return PushChannel(hub)
+
+
+CHANNELS: dict[str, Callable[[Hub], Channel]] = {"in_app": InAppChannel, "push": _push_channel}
 
 
 def build_channels(names: Iterable[str], hub: Hub) -> list[Channel]:

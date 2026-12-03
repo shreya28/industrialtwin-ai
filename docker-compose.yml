@@ -95,6 +95,10 @@ services:
       COPILOT_TIMEOUT_S: ${COPILOT_TIMEOUT_S:-60}
       COPILOT_REQUESTS_PER_MINUTE: ${COPILOT_REQUESTS_PER_MINUTE:-10}
       COPILOT_DAILY_TOKEN_LIMIT: ${COPILOT_DAILY_TOKEN_LIMIT:-400000}
+      # Mobile push (milestone 13): add "push" to send through the Expo push service.
+      NOTIFICATION_CHANNELS: ${NOTIFICATION_CHANNELS:-in_app}
+      EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN:-}
+      PUSH_TIMEOUT_S: ${PUSH_TIMEOUT_S:-10}
       # Integrations (milestone 11). INTEGRATIONS_SECRET_KEY (32+ chars) signs webhooks; without it
       # webhooks are unavailable. Connector credentials are read from ITW_SECRET_* variables:
       # add each one an integration names here (or in an override file). See docs/INTEGRATIONS.md.

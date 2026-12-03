@@ -1050,3 +1050,98 @@ Hardening for a real deployment. Details:
 - The login throttle and live hub are per process: run one API replica.
 - The web CSP still allows `'unsafe-inline'`.
 - No third-party penetration test has been done.
+
+## Milestone 13 — Mobile app ✅ (no device build or end-to-end push test yet)
+
+This milestone extends the existing Expo app in `apps/mobile` into a field companion. It uses
+the same API, sessions, roles, sites and Copilot as the web app; there is no second backend.
+Setup, configuration and the full list of limitations are in [MOBILE.md](MOBILE.md).
+
+### App
+- **Sign-in:**
+  - a Bearer session token (`issue_token: true`) kept in the Keychain or Keystore;
+  - a restore that verifies with the server, plus an offline restore marked unverified;
+  - sign-out at expiry or on any 401, which also wipes the cache;
+  - controls shown per role and site, while the API still enforces every permission.
+- **Dashboard:**
+  - health, active alerts, unresolved critical, open and overdue maintenance;
+  - a site picker, a needs-attention list and trend charts;
+  - pull-to-refresh, loading and error states.
+- **Machines:**
+  - a list with search, state and type filters, and sorting;
+  - live readings and state over `/ws/live` with backoff reconnects;
+  - a detail screen: live metrics, 1 h / 24 h / 7 d charts with the alarm limit, health and
+    failure risk, anomaly episodes, and the maintenance and incident timeline.
+- **Alerts and incidents:**
+  - an alert centre with filters;
+  - alert detail with the recommended action, acknowledge or resolve (with a note), and
+    opening an incident;
+  - incident detail with status changes (a resolution is required to resolve), assign to
+    me, investigation notes, timeline, and linked alerts and work orders.
+- **Maintenance:**
+  - assigned to me, all open, pending, overdue and completed lists;
+  - work-order detail with the issue, instructions, priority and due date;
+  - status changes (completion notes are required; preset schedule times), notes, and the
+    machine's maintenance history.
+- **Copilot:**
+  - the existing backend, opened with context from machine, alert, incident and work-order
+    screens;
+  - sources linked to app screens, grounded or model mode shown, retry and rate-limit
+    messages, conversation history;
+  - conversations are never cached.
+- **Inbox and settings:**
+  - the inbox with mark read and read all;
+  - account, sites, push status, server status and sign-out.
+- **Poor networks:**
+  - request timeouts and a per-user read-only cache (7 days);
+  - offline, stale and live-paused banners;
+  - cached copies are dropped on 403/404, and writes are never queued.
+
+### Push notifications
+- **Backend:**
+  - the `push_devices` table (migration `0012`);
+  - `GET/POST /notifications/devices` and `POST /notifications/devices/unregister`;
+  - a `push` channel that posts to the Expo push service (APNs/FCM) after commit, in a
+    background task.
+- **Pushed and not pushed.** Critical alerts, incidents opened or assigned, and maintenance
+  assigned, due or overdue are pushed. Status changes stay in the inbox.
+- **Payload.** Generic lock-screen text and record ids only. Tokens are masked and never
+  logged, and `DeviceNotRegistered` disables a device.
+- **App:** it registers after a verified sign-in, unregisters on sign-out, creates private
+  Android channels, and routes taps (including cold start and after sign-in).
+- **Switch.** Off unless `NOTIFICATION_CHANNELS=in_app,push`.
+
+### Verification (actual results)
+- API: 304 passed, 2 skipped. The 7 new push tests run against a fake Expo endpoint, with no
+  call to Expo. Ruff and mypy are clean on 163 files.
+- Migration `0012`:
+  - upgrade, downgrade and upgrade again on the test database;
+  - applied to the local Docker database after a backup
+    (`local-backups/pre-m13/industrialtwin-20261203T095634Z.dump`).
+- Web: lint, types and 92 tests are unchanged and pass.
+- Mobile:
+  - Expo lint and strict TypeScript are clean, with typed routes generated, so every in-app
+    link is type-checked;
+  - Jest: 52 tests in 11 suites;
+  - `expo export` builds the iOS and Android JS bundles;
+  - `expo prebuild` into a temporary folder: the Android manifest has `POST_NOTIFICATIONS`
+    and the default notification channel, and the iOS project has the `aps-environment`
+    entitlement.
+- Two bugs found by the tests were fixed:
+  - the live feed did not connect when the app state was `unknown` at cold start;
+  - a 404 or 403 kept showing the cached copy of a record.
+- CI now runs the mobile tests and both bundle exports.
+
+### Known limitations
+- No build was run on a device, simulator or emulator: there is no Xcode or Android SDK on
+  the build machine.
+- Push has not been tested end to end with APNs/FCM. That needs an EAS project and
+  credentials (see MOBILE.md).
+- Authenticated screens were not checked visually in a browser preview here.
+- The web preview has no live feed: a browser WebSocket cannot send the Bearer header.
+- Copilot charts are summarised as text on mobile.
+- There is no session refresh; users sign in again after 12 h.
+- Work orders are scheduled with preset times; there is no date picker.
+- `app.json` uses the placeholder identifier `com.example.industrialtwin`.
+- `expo-doctor` reports newer patch or minor versions of `expo`, `expo-router` and
+  `@expo/ui` than the versions pinned before this milestone.

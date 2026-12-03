@@ -570,6 +570,30 @@ Milestone 12 hardens the platform for deployment on a single Linux server behind
 - **Performance.** Loading the chart library on demand cut `/copilot` first-load JS from
   363 KB to 96 KB (gzip). Hot database queries were measured and needed no changes.
 
+## Mobile app (milestone 13)
+
+`apps/mobile` is an Expo app for Android and iOS. It is built on the same API, accounts, roles
+and sites as the web app; guide in [MOBILE.md](docs/MOBILE.md).
+
+- **Sign-in.** A session token stored in the Keychain or Keystore. Expired or revoked sessions
+  return to sign-in, and controls follow the user's role and sites.
+- **Dashboard.** Health, active alerts, critical incidents, open maintenance, a site picker,
+  trends and pull-to-refresh.
+- **Machines.** Search, filters and sorting; live sensors over the WebSocket with reconnection;
+  history charts (1 h, 24 h, 7 d); health and failure risk; anomalies; maintenance and
+  incident history.
+- **Alerts and incidents.** Acknowledge or resolve an alert, open an incident, change incident
+  status (with a resolution), add notes, and view timelines.
+- **Maintenance.** Assigned, pending, overdue and completed work orders; status changes
+  (completion notes are required); notes.
+- **Copilot.** The existing Copilot, asked from machine, alert, incident and work-order
+  screens, with sources and retry.
+- **Push notifications.** Critical alerts, incidents and maintenance reminders, sent through the
+  Expo push service. Lock-screen text is generic, and tapping a notification opens the record.
+  Push is enabled with `NOTIFICATION_CHANNELS=in_app,push`. It has not yet been tested on a
+  real device.
+- **Offline.** A read-only cache with stale-data and connection banners.
+
 ## Quality checks
 
 ```bash
@@ -598,7 +622,8 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 10 | AI Copilot: grounded natural-language answers over permission-checked tools, explainable diagnosis, maintenance assistant with confirmed work orders, charts, conversations, usage and cost tracking, evaluation dataset | ✅ Done (grounded mode verified; no live model run) |
 | 11 | Enterprise integrations: MQTT/OPC UA/simulated connectors, weather sources, public API with scoped keys, signed webhooks, CSV import/export, integration health | ✅ Done (simulated external systems only) |
 | 12 | Production readiness: security review and fixes, observability, supervised workers, backups with a tested restore, hardened Docker deployment behind HTTPS, CI security scanning and a gated deploy workflow | ✅ Done (single-server deployment; no external penetration test) |
-| 13 | Real IoT hardware over the same MQTT contract | Planned |
+| 13 | Mobile app (Android/iOS): secure sign-in, dashboard, live machine monitoring, alerts/incidents/maintenance actions, Copilot, inbox, offline read cache, push notifications via Expo | ✅ Done (no device build or end-to-end push test yet) |
+| 14 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 

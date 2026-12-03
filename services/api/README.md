@@ -84,6 +84,7 @@ with the allowed targets; validation errors return 422.
 | `POST /work-orders/{id}/status` | pending ⇄ scheduled (needs `scheduled_for`) → in_progress → completed (needs `completion_notes`); cancel from any open state |
 | `POST /work-orders/{id}/assign` · `/notes` | Assign a technician, add a note |
 | `GET /notifications` · `/unread-count`, `POST /notifications/{id}/read` · `/read-all` | The signed-in user's in-app notifications (someone else's is 404) |
+| `GET/POST /notifications/devices`, `POST /notifications/devices/unregister` | The caller's push devices (M13): register an Expo push token (`ios`/`android`), list them with masked tokens, or remove one. Push is sent only when `NOTIFICATION_CHANNELS` includes `push` — see [docs/MOBILE.md](../../docs/MOBILE.md) |
 | `GET /operations/summary` | Active alerts by severity, open incidents, unresolved critical, open/overdue work orders, engine last run |
 | `GET /operations/machines` | Machine-wise alert, incident and maintenance history (search, sort, paging) |
 | `GET /operations/machines/{id}/timeline` | Alerts raised/resolved, incidents and work orders with their status changes, newest first |

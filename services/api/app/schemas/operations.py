@@ -314,7 +314,7 @@ class NotificationRead(BaseModel):
 
 class UnreadCount(BaseModel):
     unread: int
-    channels: list[str] = Field(description="Delivery channels in use (in_app only today)")
+    channels: list[str] = Field(description="Delivery channels in use (in_app, push if enabled)")
 
 
 class AuditRead(BaseModel):

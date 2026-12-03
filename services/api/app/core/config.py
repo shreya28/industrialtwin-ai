@@ -91,8 +91,17 @@ class Settings(BaseSettings):
     alert_clear_hold_s: float = Field(default=60.0, ge=0, le=24 * 3_600)
     # Remind assignees of work orders due within this many hours.
     maintenance_notice_h: float = Field(default=24.0, ge=0, le=24 * 30)
-    # Comma-separated delivery channels. Only "in_app" exists; email/push are not built.
+    # Comma-separated delivery channels: "in_app" (always on) and "push" (milestone 13).
     notification_channels: str = "in_app"
+
+    # --- Mobile push (milestone 13) ---
+    # Sent through the Expo push service, which relays to APNs (iOS) and FCM (Android) using
+    # the credentials configured for the app in Expo (see docs/MOBILE.md). Enable by adding
+    # "push" to NOTIFICATION_CHANNELS.
+    push_expo_url: str = "https://exp.host/--/api/v2/push/send"
+    # Optional: required only if "enhanced push security" is turned on for the Expo project.
+    expo_access_token: SecretStr | None = None
+    push_timeout_s: float = Field(default=10.0, ge=1, le=60)
 
     # --- Analytics (milestone 9) ---
     # Background jobs: 15-minute rollups of new readings, and recommendation generation.
