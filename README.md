@@ -7,7 +7,16 @@ gearboxes) as a live digital twin, learns each machine's normal behaviour from s
 flags anomalies, predicts remaining useful life, and explains every prediction. It is
 software-first: simulated machines today, real IoT hardware later over the same MQTT contract.
 
-> **Current stage: Milestone 6 — digital-twin simulation and optimisation.** The Simulation
+> **Current stage: Milestone 7 — intelligent alerting, incidents and predictive maintenance
+> workflows.** An alert engine turns sensor limits, offline machines, sustained failure risk,
+> predicted wear / remaining life and anomaly episodes into deduplicated alerts that escalate,
+> and resolve themselves when the condition clears. People acknowledge alerts, escalate them
+> into incidents (open → acknowledged → investigating → resolved → closed, with assignment,
+> notes and a full timeline), and turn the models' maintenance recommendations into work
+> orders (pending → scheduled → in progress → completed). In-app notifications and an audit log
+> cover every change. **There is no sign-in yet:** the person you "act as" is not
+> authenticated. Email and push notifications are not built.
+> Builds on **Milestone 6 — digital-twin simulation and optimisation.** The Simulation
 > Lab runs what-if scenarios on a machine's twin, compares them with the current operating
 > point, searches for operating points that balance energy, machine health, efficiency and
 > downtime risk, explains its recommendations, and compares a reinforcement-learning
@@ -92,8 +101,18 @@ docker compose up -d --build
 This starts TimescaleDB, Redis and Mosquitto, applies migrations and registers the 10-machine
 fleet (`api-init`), then starts the API, the simulator and the web app.
 
+Everything except the health check needs a sign-in (milestone 8). Create the first
+organization admin; it asks for a password of at least 12 characters:
+
+```bash
+docker compose exec api python -m app.scripts.create_admin --email you@example.com --name "Your Name"
+```
+
+Then sign in at http://localhost:3000/login and invite everyone else from Settings → Team.
+
 | What | Where |
 |---|---|
+| **Fleet overview** (after sign-in) | http://localhost:3000/fleet |
 | **3D digital twin** | http://localhost:3000/twin |
 | Live monitoring dashboard | http://localhost:3000/monitoring |
 | Simulator control panel | http://localhost:3000/simulator |
@@ -144,6 +163,12 @@ npm run db:migrate
 npm run fleet:register
 ```
 
+Create the first organization admin (it prompts for a password):
+
+```bash
+cd services/api && .venv/bin/python -m app.scripts.create_admin --email you@example.com --name "Your Name"
+```
+
 **4. Run each in its own terminal** — broker first:
 
 ```bash
@@ -162,7 +187,7 @@ npm run dev:sim
 npm run dev:web
 ```
 
-Then open http://localhost:3000/monitoring. If the broker or API restarts, the simulator, API
+Then sign in at http://localhost:3000/login and open http://localhost:3000/monitoring. If the broker or API restarts, the simulator, API
 and dashboard reconnect automatically.
 
 ## The simulator
@@ -308,6 +333,85 @@ results describe that model, not a real machine. Methods and measured results, i
 where the RL agent does worse than a simple controller, are in
 [ml/README.md](ml/README.md#milestone-6--digital-twin-simulation-and-optimisation).
 
+## Alerting, incidents and maintenance (milestone 7)
+
+- **Operations** (`/operations`): counts of unresolved critical issues, active alerts by
+  severity, open incidents and pending/overdue work orders; tabs for **Alerts**, **Incidents**
+  and **Machines** (alert/incident/maintenance history per machine). Team and the audit log
+  moved to Settings in milestone 8.
+  Every list filters, searches, sorts and pages on the server.
+- **Alerts** come from the alert engine (every 15 s, or *Evaluate now*): sensor limits via the
+  machine state (degraded → info, warning → warning, critical → critical), offline machines
+  (high), failure risk high/elevated on **two consecutive** predictions (high/warning),
+  predicted wear and remaining life (RUL ≤ 24 h critical, ≤ 72 h high; wear ≥ 0.6 high,
+  ≥ 0.4 warning) and open anomaly episodes (one alert per episode). One unresolved alert per
+  machine and condition, enforced by a partial unique index; an alert that worsens after
+  being acknowledged becomes active again; when the condition is gone for 60 s it resolves
+  itself. Each alert links to where it came from on the machine page and says whether it was
+  raised from **simulated** telemetry.
+- **Incidents** (`/incidents/{id}`) are opened from alerts or by hand, assigned to people,
+  and moved through open → acknowledged → investigating → resolved (resolution required) →
+  closed; resolved incidents can be reopened. The timeline records every status change,
+  assignment, note, linked alert and work order; time to acknowledge and resolve are shown.
+- **Maintenance** (`/maintenance`) lists what the predictive models recommend now (wear,
+  sustained failure risk, known-fault anomalies) with a priority and due date, and creates a
+  work order from a recommendation in one click (a recommendation with an open work order is
+  hidden and can't be ordered twice). Work orders are scheduled (date required), started and
+  completed (notes required); technicians are reminded 24 h before the due date. Machine pages
+  show active alerts, open incidents, open work orders and the full timeline.
+- **Notifications** (bell in the top bar): critical alerts, incident assignments and status
+  changes, high/critical incidents, work-order assignments and due-date reminders, with unread
+  counts and mark-as-read. **In-app only** — the delivery layer has a channel interface for
+  email and push, but neither is implemented.
+- **People:** since milestone 8, changes are attributed to the signed-in user and the
+  notification bell shows your own inbox. Team and the audit log moved to Settings (see below).
+
+**Database migration:** milestone 7 adds migration `0007` (users, alerts, incidents, work
+orders, their event histories, notifications and the audit log; existing tables are
+unchanged). Docker Compose applies it on start (`api-init`), but only if that image is
+rebuilt too: use `docker compose up -d --build`, or include `api-init` when building by
+service (`docker compose build api api-init`). Locally:
+
+```bash
+cd services/api && .venv/bin/alembic upgrade head
+```
+
+Alert thresholds use the predictive models, which were trained on simulated data; tune
+`ALERT_INTERVAL_S`, `ALERT_CLEAR_HOLD_S` and `MAINTENANCE_NOTICE_H` (see
+[services/api/.env.example](services/api/.env.example); Docker Compose reads them from the root
+`.env`). API reference:
+[services/api/README.md](services/api/README.md#operations-api-milestone-7).
+
+## Sites, fleet and access control (milestone 8)
+
+- **Sign-in.** Accounts are created by invitation. An admin or site manager invites someone
+  from Settings → Team and passes on the one-time link; it expires after 72 h, and **no email
+  is sent**. The invitee chooses a password (at least 12 characters) and is signed in.
+  Sessions last 12 h, in an httpOnly cookie.
+- **Roles.** The roles are Organization admin, Site manager, Maintenance engineer, Operator
+  and Viewer. Each person also has the sites they work on. What each role may do, how the API
+  answers (401/403/404/409) and how the live stream is filtered:
+  [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md). The UI hides what your role
+  can't do, but the API enforces it either way.
+- **Sites.** An organization has sites; machines and everything about them belong to a site.
+  Use the header selector to work on one site or all of yours. Settings → Organization & sites
+  creates, edits, archives (read-only, history kept) and restores sites.
+- **Fleet** (`/fleet`) compares sites from recorded data: machines by state, health, failure
+  risk and the riskiest machine, energy (kWh from the power history), utilisation, alerts,
+  incidents and maintenance. Filters: site, machine type, health state and date range.
+  Metrics the platform has no data for (OEE, energy cost) are listed as **unavailable**,
+  never estimated.
+- **Audit log** (Settings → Audit log) covers sign-ins, invitations, role and site changes,
+  configuration, alerts, incidents and maintenance. It is append-only: the database rejects
+  updates and deletes.
+
+**Database migration:** `0008` moves the existing site and people into one organization
+(`default`). Milestone 7 roles become site manager, maintenance engineer or operator, with
+access to every existing site. Those people have no password yet: reissue their invitation from
+Settings → Team. Rebuild `api-init` so Compose applies it: `docker compose up -d --build`.
+Settings: `SESSION_TTL_HOURS`, `INVITATION_TTL_HOURS`, `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_S`,
+`PLATFORM_ORG_SLUG`, `WEB_BASE_URL` (see [services/api/.env.example](services/api/.env.example)).
+
 ## Quality checks
 
 ```bash
@@ -330,15 +434,25 @@ CI additionally runs the API tests against TimescaleDB, builds the web app, and 
 | 4 | Predictive maintenance: forecasts, degradation, failure risk, RUL (RF/XGBoost/GB vs baselines) | ✅ Done (synthetic data) |
 | 5 | Anomaly detection (Isolation Forest, Mahalanobis, autoencoder), known/unseen/uncertain, SHAP, drift (PSI, KS, ADWIN), champion/challenger with gated promotion and rollback | ✅ Done (synthetic data) |
 | 6 | Digital-twin simulation and optimisation: what-if, Simulation Lab, multi-objective optimisation, explained recommendations, RL control vs conventional baselines | ✅ Done (simulation only) |
-| 7 | Auth (JWT/RBAC) and mobile push alerts | Planned |
-| 8 | Real IoT hardware over the same MQTT contract | Planned |
+| 7 | Intelligent alerting, incidents, predictive maintenance work orders, in-app notifications, audit log | ✅ Done (in-app notifications only) |
+| 8 | Multi-site fleet management, organizations, sign-in, role- and site-based access control, append-only audit log | ✅ Done (invitation links, no email) |
+| 9 | Real IoT hardware over the same MQTT contract | Planned |
 
 ## Security notes
 
 - No credentials are committed; all configuration is via environment variables.
-- **No authentication yet (milestone 7).** The REST write endpoints, the simulator controls and
-  the WebSocket stream are open to anyone who can reach the API, and Mosquitto accepts
-  anonymous clients. This is a local development setup — do not expose it publicly.
+- **Sign-in and access control (milestone 8):**
+  - Every route except the health check needs a session. Passwords are scrypt-hashed, and
+    sessions are random tokens stored only as hashes.
+  - Sign-in is throttled. Cookie-authenticated changes from foreign origins are refused.
+  - Access is checked per role and per site on the server, and the WebSocket is filtered per
+    site. Details: [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md).
+  - Set `ENVIRONMENT=production` (or `SESSION_COOKIE_SECURE=true`) behind HTTPS so the cookie
+    is Secure.
+- **Mosquitto still accepts anonymous clients.** Broker ACLs and TLS come with the hardware
+  milestone, so don't expose port 1883 publicly.
+- The sign-in throttle is per API process. Use a single API replica, or add a shared store,
+  before scaling out.
 - Telemetry from unregistered machines is rejected, never auto-registered.
 - `amqtt` is only suggested as a local stand-in broker. It does not keep sessions for anonymous
   clients (so readings published during an API restart are lost, unlike with Mosquitto) and it

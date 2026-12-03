@@ -17,6 +17,12 @@ from app.telemetry.runtime import TelemetryRuntime
 from tests.telemetry_helpers import FACTORY, NORMAL, message, register_test_fleet, topic
 
 
+@pytest.fixture
+def client(db_client: AsyncClient) -> AsyncClient:
+    """Milestone 8: these routes need a signed-in platform administrator."""
+    return db_client
+
+
 async def _ingest_minutes(
     runtime: TelemetryRuntime, minutes: int, *, machine: str = "PMP-1", end_ago_min: float = 0
 ) -> None:
